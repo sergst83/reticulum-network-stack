@@ -267,6 +267,12 @@ public class Channel {
 
     /**
      * Check if {@link Channel} is ready to send.
+     * <p>
+     * Like the reference implementation, this counts the envelopes still outstanding (not yet
+     * delivered) and compares them against the current window. The previous port only looked
+     * for envelopes in a state other than SENT, so it ignored the window entirely: a sender
+     * could push any number of unacknowledged envelopes, and the receiver drops those that
+     * land more than {@code WINDOW_MAX} ahead of its next expected sequence.
      *
      * @return True if ready
      */
@@ -278,19 +284,32 @@ public class Channel {
 
         lock.lock();
         try {
+            int outstanding = 0;
             for (Envelope envelope : txRing) {
-                if (
-                        Objects.equals(envelope.getOutlet(), outlet)
-                                && isFalse(isNull(envelope.getPacket()) || outlet.getPacketState(envelope.getPacket()) == MSGSTATE_SENT)
-                ) {
-                    return false;
+                if (Objects.equals(envelope.getOutlet(), outlet)
+                        && (isNull(envelope.getPacket())
+                            || outlet.getPacketState(envelope.getPacket()) != MSGSTATE_DELIVERED)) {
+                    outstanding++;
                 }
+            }
+            if (outstanding >= window.get()) {
+                return false;
             }
         } finally {
             lock.unlock();
         }
 
         return true;
+    }
+
+    /**
+     * True once the underlying link is closed: nothing sent on this channel can be delivered
+     * any more, so writers waiting for {@link #isReadyToSend()} should give up.
+     *
+     * @return true if the outlet's link is closed
+     */
+    public boolean isClosed() {
+        return outlet.isClosed();
     }
 
     private void packetTxOp(Packet packet, Function<Envelope, Boolean> op) {
