@@ -56,6 +56,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.Map;
 import java.util.Set;
 import java.util.Objects;
@@ -2669,6 +2670,39 @@ public final class Transport implements ExitHandler {
 
     private boolean isLocalClientInterface(ConnectionInterface iface) {
         return nonNull(iface) && nonNull(iface.getParentInterface()) && iface.getParentInterface().isLocalSharedInstance();
+    }
+
+    /**
+     * Called when a spawned (non-initiator) Backbone/TCP connection has closed and been removed
+     * from {@link #getInterfaces()}. That interface object never comes back (a reconnecting peer
+     * gets a new one), so links attached to it can no longer send or receive: close them now
+     * instead of letting them sit ACTIVE until STALE_TIME. Runs off the caller's thread, because
+     * link-closed callbacks must not run on a Netty event loop.
+     */
+    public void interfaceDetached(ConnectionInterface iface) {
+        if (iface == null) {
+            return;
+        }
+        CompletableFuture.runAsync(() -> {
+            int closed = 0;
+            for (List<Link> links : List.of(activeLinks, pendingLinks)) {
+                for (Link link : links) {
+                    if (link.getAttachedInterface() == iface && link.getStatus() != CLOSED) {
+                        try {
+                            link.interfaceLost();
+                            closed++;
+                        } catch (RuntimeException e) {
+                            log.error("Error closing link {} after interface {} detached", link, iface, e);
+                        }
+                    }
+                }
+            }
+            activeLinks.removeIf(link -> link.getStatus() == CLOSED);
+            pendingLinks.removeIf(link -> link.getStatus() == CLOSED);
+            if (closed > 0) {
+                log.info("Closed {} link(s) attached to detached interface {}", closed, iface.getInterfaceName());
+            }
+        });
     }
 
     public void sharedConnectionDisappeared() {

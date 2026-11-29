@@ -38,6 +38,7 @@ public class BackbonePacketHandler extends SimpleChannelInboundHandler<byte[]> {
         // traffic after reconnection.
         if (!connectionInterface.isInitiator()) {
             Transport.getInstance().getInterfaces().remove(connectionInterface);
+            Transport.getInstance().interfaceDetached(connectionInterface);
         }
 
         var parent = connectionInterface.getParentInterface();

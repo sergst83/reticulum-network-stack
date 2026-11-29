@@ -190,7 +190,15 @@ public class AutoInterface extends AbstractConnectionInterface implements AutoIn
                 byte[] buf = new byte[AutoInterfaceConstant.HW_MTU];
                 var packet = new DatagramPacket(buf, buf.length);
                 socket.receive(packet);
-                processIncoming(Arrays.copyOf(packet.getData(), packet.getLength()));
+                try {
+                    processIncoming(Arrays.copyOf(packet.getData(), packet.getLength()));
+                } catch (RuntimeException e) {
+                    // One bad packet must not end the receive loop: this thread is the only
+                    // reader of the data socket, and without it the interface stays
+                    // online=true but deaf (seen on devnet: IllegalStateException from
+                    // proving a packet on a link that had just closed).
+                    log.error("{}: error processing incoming packet, dropping it", this, e);
+                }
             }
         } catch (SocketException e) {
             log.error("SocketException when init DatagramSocket", e);
