@@ -166,30 +166,40 @@ public class Channel {
         }
     }
 
-    private boolean emplaceEnvelope(@NonNull final Envelope envelope, @NonNull final List<Envelope> ring) {
+    /** How far {@code sequence} is ahead of {@code base}, modulo {@code SEQ_MODULUS}. */
+    static int sequenceDistance(int sequence, int base) {
+        return Math.floorMod(sequence - base, SEQ_MODULUS);
+    }
+
+    /**
+     * Inserts a received envelope into {@link #rxRing}, keeping the ring ordered by distance from
+     * the next expected sequence (so the wrap from SEQ_MAX to 0 needs no special case).
+     * <p>
+     * The previous version replaced the envelope at the insertion point ({@code ring.set})
+     * instead of inserting before it, so whenever envelopes arrived out of order one already
+     * waiting in the ring was lost. Its proof had been sent on receipt, so the sender never
+     * resent it and the stream lost (or, after a wrap, misordered) a segment.
+     *
+     * @return false if an envelope with the same sequence is already waiting
+     */
+    private boolean emplaceRxEnvelope(@NonNull final Envelope envelope) {
         lock.lock();
         try {
+            int base = nextRxSequence.get();
+            int distance = sequenceDistance(envelope.getSequence(), base);
             var i = 0;
-            for (Envelope existing : ring) {
-
+            for (Envelope existing : rxRing) {
                 if (Objects.equals(existing.getSequence(), envelope.getSequence())) {
                     log.trace("Envelope: Emplacement of duplicate envelope sequence");
                     return false;
                 }
-
-                if (
-                        existing.getSequence() > envelope.getSequence()
-                                && isFalse(existing.getSequence() / 2 > envelope.getSequence()) //account for overflow
-                ) {
-                    ring.set(i, envelope);
-
-                    envelope.setTracked(true);
-                    return true;
+                if (sequenceDistance(existing.getSequence(), base) > distance) {
+                    break;
                 }
                 i++;
             }
             envelope.setTracked(true);
-            ring.add(envelope);
+            rxRing.add(i, envelope);
 
             return true;
         } finally {
@@ -215,35 +225,28 @@ public class Channel {
             var envelope = new Envelope(outlet, raw);
             var message = envelope.unpack(this.messageFactories);
 
-            if (envelope.getSequence() < nextRxSequence.get()) {
-                var windowOverflow = (nextRxSequence.get() + WINDOW_MAX) % SEQ_MODULUS;
-                if (windowOverflow < nextRxSequence.get()) {
-                    if (envelope.getSequence() > windowOverflow) {
-                        log.debug("Channel: Out of order packet received");
-                        return;
-                    }
-                }
+            // Accept only sequences from the next expected one up to WINDOW_MAX ahead, as the
+            // reference does. Anything else is a late resend of an envelope we already delivered
+            // (its proof was slow, so the sender retried) or garbage. The previous version had
+            // no else branch here and queued those resends; after the sequence wrapped they
+            // could be delivered in place of new data.
+            if (sequenceDistance(envelope.getSequence(), nextRxSequence.get()) > WINDOW_MAX) {
+                log.debug("Channel: Invalid packet sequence ({}) received, expecting {}",
+                        envelope.getSequence(), nextRxSequence.get());
+                return;
             }
 
-            var isNew = emplaceEnvelope(envelope, rxRing);
+            var isNew = emplaceRxEnvelope(envelope);
             if (isFalse(isNew)) {
                 log.debug("Channel: Duplicate message received");
                 return;
             } else {
+                // rxRing is ordered by distance from nextRxSequence: deliver from its head
+                // while it holds the next expected sequence.
                 var contiguous = new ArrayList<Envelope>();
-                for (Envelope e : rxRing) {
-                    if (e.getSequence() == nextRxSequence.get()) {
-                        contiguous.add(e);
-                        nextRxSequence.set(nextRxSequence.incrementAndGet() % SEQ_MODULUS);
-                        if (nextRxSequence.get() == 0) {
-                            for (Envelope rxEnvelope : rxRing) {
-                                if (rxEnvelope.getSequence() == nextSequence.get()) {
-                                    contiguous.add(rxEnvelope);
-                                    nextRxSequence.set(nextRxSequence.incrementAndGet() % SEQ_MODULUS);
-                                }
-                            }
-                        }
-                    }
+                while (isFalse(rxRing.isEmpty()) && rxRing.get(0).getSequence() == nextRxSequence.get()) {
+                    contiguous.add(rxRing.remove(0));
+                    nextRxSequence.set((nextRxSequence.get() + 1) % SEQ_MODULUS);
                 }
                 MessageBase m;
                 for (Envelope e : contiguous) {
@@ -252,7 +255,6 @@ public class Channel {
                     } else {
                         m = e.getMessage();
                     }
-                    this.rxRing.remove(e);
                     this.runCallbacks(m);
                 }
             }
@@ -487,7 +489,10 @@ public class Channel {
             }
             envelope = new Envelope(outlet, message, nextSequence.get());
             nextSequence.set(nextSequence.incrementAndGet() % SEQ_MODULUS);
-            emplaceEnvelope(envelope, txRing);
+            // Sequences are assigned here, under the lock, in increasing order (mod
+            // SEQ_MODULUS), so appending keeps txRing in send order.
+            envelope.setTracked(true);
+            txRing.add(envelope);
 
 //            if (isNull(envelope)) {
 //                throw new RuntimeException("BlockingIOError");
