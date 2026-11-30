@@ -62,9 +62,9 @@ public class Envelope {
         var buffer = ByteBuffer.wrap(ArrayUtils.subarray(this.raw, 0, 6));
         var msgType = (int) buffer.getShort(0);    // signed int
         var msgTypeUnsigned = msgType & 0xffff;    // unsigned int
-        // Unsigned, as in the reference (struct ">HHH"). Read signed, any sequence from 32768
-        // up would come out negative and never match. Latent while SEQ_MAX is 0xFFF, but it
-        // would stall the channel for good if SEQ_MAX were raised to the reference's 0xFFFF.
+        // Unsigned, as in the reference (struct ">HHH"). Read signed, every sequence from 32768
+        // up would come out negative, never match the expected sequence, and stall the
+        // channel for good.
         this.sequence = buffer.getShort(2) & 0xffff;
         var length = buffer.getShort(4) & 0xffff;
         var raw = ArrayUtils.subarray(this.raw, 6, this.raw.length);

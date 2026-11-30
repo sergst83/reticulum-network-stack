@@ -132,4 +132,16 @@ class ChannelReceiveOrderTest {
 
         assertEquals(List.of(0), delivered);
     }
+
+    @Test
+    @DisplayName("sequence numbers use the reference's full 16-bit range")
+    void fullSixteenBitSequence() throws Exception {
+        assertEquals(0x10000, SEQ_MODULUS, "must match RNS/Channel.py SEQ_MODULUS");
+
+        // A sequence above 32767 must survive pack/unpack as the same (unsigned) value.
+        byte[] raw = new Envelope(outlet, new StreamDataMessage(0, new byte[]{1}, false, false), 0xFFFE).pack();
+        Envelope received = new Envelope(outlet, raw);
+        received.unpack(java.util.Map.of(new StreamDataMessage().msgType(), new StreamDataMessage()));
+        assertEquals(0xFFFE, received.getSequence());
+    }
 }

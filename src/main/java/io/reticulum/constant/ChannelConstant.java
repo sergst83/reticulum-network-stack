@@ -57,7 +57,12 @@ public class ChannelConstant {
      */
     public static final int WINDOW_FLEXIBILITY = 4;
 
-    public static final int SEQ_MAX    = 0xFFF;
+    /**
+     * Highest channel sequence number, as in the reference ({@code RNS/Channel.py}: 0xFFFF,
+     * a full unsigned short on the wire). The port had 0xFFF, so Java channels wrapped every
+     * 4096 envelopes and fell out of step with Python peers after that.
+     */
+    public static final int SEQ_MAX    = 0xFFFF;
     public static final int SEQ_MODULUS = SEQ_MAX + 1;
 }
 
