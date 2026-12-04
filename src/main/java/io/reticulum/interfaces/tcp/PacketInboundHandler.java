@@ -31,6 +31,7 @@ public class PacketInboundHandler extends SimpleChannelInboundHandler<byte[]> {
         // traffic after reconnection.
         if (!connectionInterface.isInitiator()) {
             Transport.getInstance().getInterfaces().remove(connectionInterface);
+            Transport.getInstance().interfaceDetached(connectionInterface);
             TCPServerInterface parentInterface = connectionInterface.getParentInterface();
             if (parentInterface != null) parentInterface.getClients().decrementAndGet();
         }

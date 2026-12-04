@@ -549,6 +549,12 @@ public class Link extends AbstractDestination {
 
     @SneakyThrows
     public void provePacket(Packet packet) {
+        if (status == CLOSED) {
+            // The link closed between receiving the packet and proving it; there is no one
+            // left to send the proof to, and Packet.send would throw on the receive thread.
+            log.debug("Link {}: not proving packet, link already closed", this);
+            return;
+        }
         var signature = sign(packet.getPacketHash());
         // TODO: Hardcoded as explicit proof for now
         // if Reticulum.shouldUseImplicitProof():
@@ -923,6 +929,21 @@ public class Link extends AbstractDestination {
         } else {
             this.teardownReason = DESTINATION_CLOSED;
         }
+        linkClosed();
+    }
+
+    /**
+     * Closes the link locally because the interface it is attached to has gone away for good
+     * (e.g. a spawned Backbone/TCP connection from a peer that restarted). No LINKCLOSE packet
+     * is sent, as there is no interface left to carry it. Without this the link stays ACTIVE
+     * until {@code STALE_TIME} (12 min) and every write to it fails or stalls.
+     */
+    public synchronized void interfaceLost() {
+        if (status == CLOSED) {
+            return;
+        }
+        this.status = CLOSED;
+        this.teardownReason = TIMEOUT;
         linkClosed();
     }
 

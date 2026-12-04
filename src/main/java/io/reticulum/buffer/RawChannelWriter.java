@@ -7,6 +7,7 @@ import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.util.Arrays;
 
@@ -26,6 +27,14 @@ public class RawChannelWriter extends OutputStream {
      * auto-adapt — this does not affect wire compatibility.
      */
     private static final int BZIP2_BLOCK_SIZE = 1;
+
+    /**
+     * How long one segment may wait for window space before the write fails. Override via
+     * {@code -Dio.reticulum.buffer.writeStallTimeoutMs=<ms>}.
+     */
+    static final long WRITE_STALL_TIMEOUT_MS =
+            Long.getLong("io.reticulum.buffer.writeStallTimeoutMs", 15_000L);
+    private static final long WRITE_POLL_INTERVAL_MS = 5L;
 
     private final int streamId;
     private final Channel channel;
@@ -53,44 +62,104 @@ public class RawChannelWriter extends OutputStream {
         //}
     }
 
+    /**
+     * Writes all {@code len} bytes, split into as many {@link StreamDataMessage}s as needed.
+     * <p>
+     * The previous version sent exactly one message per call and dropped everything that did
+     * not fit in it (the first {@code MAX_DATA_LEN} bytes of incompressible data, or the first
+     * {@code len/compTry} bytes when compression only succeeded on a later try). The reference
+     * {@code write()} returns the number of bytes it consumed and its caller loops; this port had
+     * no such loop, so every message larger than one link packet arrived truncated.
+     * <p>
+     * Between segments this waits for {@link Channel#isReadyToSend()} (window space), and fails
+     * with an {@link IOException} if the link closes or no segment could be sent for
+     * {@link #WRITE_STALL_TIMEOUT_MS}. Synchronized so concurrent writers on one stream cannot
+     * interleave their segments.
+     */
     @Override
-    public void write(byte[] b, int off, int len) throws IOException {
-        //log.info("TRACE-2 - writing buffer: {}", b);
-        try {
-            int compTry = 1;
-            boolean compSuccess = false;
-            int chunkLen = len;
-            byte[] chunk = Arrays.copyOfRange(b, off, off + len);
-            if (chunkLen > MAX_CHUNK_LEN) {
-                chunkLen = MAX_CHUNK_LEN;
-                chunk = Arrays.copyOfRange(b, off, off + MAX_CHUNK_LEN);
-            }
-            byte[] compressedChunk = null;
-            while (chunkLen > 32 && compTry < COMPRESSION_TRIES) {
-                int chunkSegmentLength = chunkLen / compTry;
-                ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
-                BZip2CompressorOutputStream bzip2OutputStream = new BZip2CompressorOutputStream(byteArrayOutputStream, BZIP2_BLOCK_SIZE);
-                bzip2OutputStream.write(chunk, 0, chunkSegmentLength);
-                bzip2OutputStream.close();
-                compressedChunk = byteArrayOutputStream.toByteArray();
-                if (compressedChunk.length < StreamDataMessage.MAX_DATA_LEN && compressedChunk.length < chunkSegmentLength) {
-                    compSuccess = true;
-                    break;
-                } else {
-                    compTry++;
+    public synchronized void write(byte[] b, int off, int len) throws IOException {
+        if (len == 0) {
+            // Still send one (empty) segment: close() relies on this to deliver the EOF flag.
+            sendSegment(new byte[0], false);
+            return;
+        }
+
+        int pos = off;
+        final int end = off + len;
+        // Once compression has failed for a full segment of this write, the payload is most
+        // likely incompressible (encrypted QDN chunks, signatures): stop paying bzip2 for it.
+        boolean tryCompression = true;
+        while (pos < end) {
+            int remaining = end - pos;
+            int chunkLen = Math.min(remaining, MAX_CHUNK_LEN);
+
+            byte[] payload = null;
+            int consumed = 0;
+            boolean compressed = false;
+            if (tryCompression && chunkLen > 32) {
+                for (int compTry = 1; compTry < COMPRESSION_TRIES; compTry++) {
+                    int segmentLen = chunkLen / compTry;
+                    byte[] candidate = bzip2(b, pos, segmentLen);
+                    if (candidate.length < StreamDataMessage.MAX_DATA_LEN && candidate.length < segmentLen) {
+                        payload = candidate;
+                        consumed = segmentLen;
+                        compressed = true;
+                        break;
+                    }
+                }
+                if (!compressed && chunkLen >= StreamDataMessage.MAX_DATA_LEN) {
+                    tryCompression = false;
                 }
             }
-
-            if (compSuccess) {
-                chunk = compressedChunk;
-            } else {
-                chunk = Arrays.copyOfRange(b, off, off + StreamDataMessage.MAX_DATA_LEN);
+            if (!compressed) {
+                consumed = Math.min(remaining, StreamDataMessage.MAX_DATA_LEN);
+                payload = Arrays.copyOfRange(b, pos, pos + consumed);
             }
 
-            StreamDataMessage message = new StreamDataMessage(streamId, chunk, eof, compSuccess);
-            channel.send(message);
-        } catch (IOException e) {
-            log.error("Channel: Error writing buffer.", e);
+            sendSegment(payload, compressed);
+            pos += consumed;
+        }
+    }
+
+    private static byte[] bzip2(byte[] b, int off, int len) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (BZip2CompressorOutputStream bzip2 = new BZip2CompressorOutputStream(out, BZIP2_BLOCK_SIZE)) {
+            bzip2.write(b, off, len);
+        }
+        return out.toByteArray();
+    }
+
+    private void sendSegment(byte[] payload, boolean compressed) throws IOException {
+        StreamDataMessage message = new StreamDataMessage(streamId, payload, eof, compressed);
+        long deadline = System.currentTimeMillis() + WRITE_STALL_TIMEOUT_MS;
+        while (true) {
+            if (channel.isClosed()) {
+                throw new IOException("Channel: link closed while writing");
+            }
+            if (channel.isReadyToSend()) {
+                try {
+                    channel.send(message);
+                    return;
+                } catch (IllegalStateException e) {
+                    String reason = String.valueOf(e.getMessage());
+                    if (!reason.contains("not ready")) {
+                        // e.g. "Packed message too big": retrying cannot help
+                        throw new IOException("Channel: send failed: " + reason, e);
+                    }
+                    // Lost the race for the last window slot to another sender on this
+                    // channel: re-check and retry until the deadline.
+                    log.trace("Channel: send not accepted ({}), retrying", reason);
+                }
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw new IOException("Channel: no window space for " + WRITE_STALL_TIMEOUT_MS + " ms, giving up write");
+            }
+            try {
+                Thread.sleep(WRITE_POLL_INTERVAL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("Channel: interrupted while waiting to write");
+            }
         }
     }
 

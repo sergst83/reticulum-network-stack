@@ -91,7 +91,12 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
                     var singlByte = inputStream.read();
                     if (inFrame && singlByte == FLAG) {
                         inFrame = false;
-                        processIncoming(dataBuffer.toByteArray());
+                        try {
+                            processIncoming(dataBuffer.toByteArray());
+                        } catch (RuntimeException e) {
+                            // Would otherwise escape run() and end this interface's reader thread.
+                            log.error("{}: error processing incoming frame, dropping it", this, e);
+                        }
                     } else if (singlByte == FLAG) {
                         inFrame = true;
                         dataBuffer.reset();

@@ -37,24 +37,33 @@ public class BufferedRWPair {
         return result;
     }
 
-    public void write(byte[] b, int off, int len) {
+    /**
+     * Writes all bytes (split over as many channel messages as needed).
+     *
+     * @return true if every byte was handed to the channel; false if the link closed or no
+     *         window space became available in time (the stream is then incomplete)
+     */
+    public boolean write(byte[] b, int off, int len) {
         try {
             writer.write(b, off, len);
+            return true;
         } catch (IOException e) {
-            log.error("Failed to write to channel {}", e);
+            log.warn("Failed to write to channel: {}", e.getMessage());
+            return false;
         }
     }
 
-    public void write(byte[] b) {
-        try {
-            writer.write(b, 0, b.length);
-        } catch (IOException e) {
-            log.error("Failed to write to channel {}", e);
-        }
+    /** @see #write(byte[], int, int) */
+    public boolean write(byte[] b) {
+        return write(b, 0, b.length);
     }
 
+    /**
+     * Flushes the writer. This used to call {@code reader.flush()} too, which discards every
+     * received byte not yet read: a send could then cut an inbound message in half. The
+     * reference BufferedRWPair.flush() only flushes the writer.
+     */
     public void flush() {
-        reader.flush();
         try {
             writer.flush();
         } catch (IOException e) {
