@@ -2683,6 +2683,8 @@ public final class Transport implements ExitHandler {
      * gets a new one), so links attached to it can no longer send or receive: close them now
      * instead of letting them sit ACTIVE until STALE_TIME. Runs off the caller's thread, because
      * link-closed callbacks must not run on a Netty event loop.
+     *
+     * @param iface the connection interface that was detached
      */
     public void interfaceDetached(ConnectionInterface iface) {
         if (iface == null) {
