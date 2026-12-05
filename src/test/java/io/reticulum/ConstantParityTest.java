@@ -96,7 +96,7 @@ class ConstantParityTest {
         assertEquals(2, LOCAL_REBROADCASTS_MAX);
         assertEquals(15, PATH_REQUEST_TIMEOUT);
         assertEquals(20, PATH_REQUEST_MI, "was 5 — Java requested paths 4x too often");
-        assertEquals(480, REVERSE_TIMEOUT, "8 minutes, was 30");
+        assertEquals(180, REVERSE_TIMEOUT, "3 minutes, was 8");
         assertEquals(604800, DESTINATION_TIMEOUT);
         assertEquals(1024, MAX_RECEIPTS);
         assertEquals(16, MAX_RATE_TIMESTAMPS);
