@@ -109,8 +109,11 @@ public class StringMessage extends MessageBase {
             return null;
         }
 
-        // Python msgpack encodes strings as str type. Use asStringValue()
-        // which handles msgpack str correctly.
-        return value.asStringValue().asString().getBytes(UTF_8);
+        // Python msgpack encodes strings as str type; older Java peers may
+        // send bin type. Accept both.
+        if (value.isStringValue()) {
+            return value.asStringValue().asString().getBytes(UTF_8);
+        }
+        return value.asBinaryValue().asByteArray();
     }
 }
