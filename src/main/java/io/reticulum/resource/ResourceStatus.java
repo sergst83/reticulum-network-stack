@@ -15,6 +15,7 @@ public enum ResourceStatus {
     COMPLETE((byte) 0x06),
     FAILED((byte) 0x07),
     CORRUPT((byte) 0x08),
+    REJECTED((byte) 0x09),
     ;
 
     private final byte value;

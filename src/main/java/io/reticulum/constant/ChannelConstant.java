@@ -12,7 +12,8 @@ public class ChannelConstant {
      * Absolute minimum window size
      */
     public static final int WINDOW_MIN = 2;
-    public static final int WINDOW_MIN_LIMIT_MEDIUM = 5;
+    public static final int WINDOW_MIN_LIMIT_SLOW    = 2;
+    public static final int WINDOW_MIN_LIMIT_MEDIUM  = 5;
     public static final int WINDOW_MIN_LIMIT_FAST = 16;
 
     /**
