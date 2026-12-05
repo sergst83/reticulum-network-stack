@@ -9,6 +9,8 @@ import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+
+import java.util.concurrent.TimeUnit;
 import io.reticulum.Transport;
 import io.reticulum.interfaces.AbstractConnectionInterface;
 import io.reticulum.interfaces.HDLC;
@@ -36,6 +38,8 @@ public class TCPServerInterface extends AbstractConnectionInterface implements H
     private static final int BITRATE_GUESS = 10_000_000;
 
     private ChannelFuture channelFuture;
+    private EventLoopGroup bossGroup;
+    private EventLoopGroup workerGroup;
 
     private volatile boolean detached = false;
 
@@ -77,30 +81,45 @@ public class TCPServerInterface extends AbstractConnectionInterface implements H
 
     public void startListening() throws InterruptedException {
         var self = this;
-        EventLoopGroup bossGroup = new NioEventLoopGroup();
-        EventLoopGroup workerGroup = new NioEventLoopGroup();
-        ServerBootstrap bootstrap = new ServerBootstrap();
-        bootstrap
-                .group(bossGroup, workerGroup)
-                // Use NioserVersocketChannel as a channel for the channel to implement
-                .channel(NioServerSocketChannel.class)
-                // Set the thread queue to wait for the number of connections
-                .option(ChannelOption.SO_BACKLOG, 1024)
-                // Set up to keep the activity connection status
-                .childOption(ChannelOption.SO_KEEPALIVE, true)
-                .childHandler(new TCPChannelInitializer(self, false));
+        bossGroup = new NioEventLoopGroup();
+        workerGroup = new NioEventLoopGroup();
+        try {
+            ServerBootstrap bootstrap = new ServerBootstrap();
+            bootstrap
+                    .group(bossGroup, workerGroup)
+                    // Use NioServerSocketChannel as a channel for the channel to implement
+                    .channel(NioServerSocketChannel.class)
+                    // Set the thread queue to wait for the number of connections
+                    .option(ChannelOption.SO_BACKLOG, 1024)
+                    // Set up to keep the activity connection status
+                    .childOption(ChannelOption.SO_KEEPALIVE, true)
+                    .childHandler(new TCPChannelInitializer(self, false));
 
-        // Start server .
-        this.channelFuture = bootstrap.bind(listenPort)
-                .addListener(
-                        (ChannelFutureListener) future -> future.channel().closeFuture()
-                                .addListener((ChannelFutureListener) closeFeature -> {
-                                    // Wait until the connection is closed.
-                                    bossGroup.shutdownGracefully();
-                                    workerGroup.shutdownGracefully();
-                                    online.set(false);
-                                })
-                ).sync();
+            // Start server .
+            this.channelFuture = bootstrap.bind(listenPort)
+                    .addListener(
+                            (ChannelFutureListener) future -> future.channel().closeFuture()
+                                    .addListener((ChannelFutureListener) closeFeature -> {
+                                        // Wait until the connection is closed.
+                                        shutdownEventLoopGroups();
+                                        online.set(false);
+                                    })
+                    ).sync();
+        } catch (RuntimeException | InterruptedException e) {
+            shutdownEventLoopGroups();
+            throw e;
+        }
+    }
+
+    private void shutdownEventLoopGroups() {
+        if (nonNull(bossGroup)) {
+            bossGroup.shutdownGracefully(0, 10, TimeUnit.SECONDS);
+            bossGroup = null;
+        }
+        if (nonNull(workerGroup)) {
+            workerGroup.shutdownGracefully(0, 10, TimeUnit.SECONDS);
+            workerGroup = null;
+        }
     }
 
     @Override
@@ -136,6 +155,8 @@ public class TCPServerInterface extends AbstractConnectionInterface implements H
 
             channelFuture = null;
         }
+        // Always shut down EventLoopGroups to prevent thread leaks
+        shutdownEventLoopGroups();
     }
 
     @Override

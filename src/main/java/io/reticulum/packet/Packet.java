@@ -399,6 +399,9 @@ public class Packet implements TPacket {
                         if (packetType == ANNOUNCE) {
                             //Announce packets are not encrypted
                             ciphertext = this.data;
+                        } else {
+                            //Non-announce transport packets are encrypted with the destination's method
+                            ciphertext = destination.encrypt(data);
                         }
                     } else {
                         throw new IllegalStateException("Packet with header type 2 must have a transport ID");

@@ -640,9 +640,14 @@ public class Link extends AbstractDestination {
                     }
                 }
             }
-        } catch (Exception e) {
+        } catch (IllegalStateException e) {
+            // Expected: protocol violations (invalid mode, invalid state, signature mismatch)
             status = CLOSED;
-            log.error("An error ocurred while validating link request proof on {}", this, e);
+            log.error("Link {} validation failed (protocol error): {}", this, e.getMessage());
+        } catch (Exception e) {
+            // Unexpected: fail closed without crashing the transport path.
+            status = CLOSED;
+            log.error("Link {} validation failed with unexpected error", this, e);
         }
     }
 
@@ -1331,7 +1336,7 @@ public class Link extends AbstractDestination {
     }
 
     @SneakyThrows
-    public synchronized void receive(Packet packet) {
+    public void receive(Packet packet) {
         watchdogLock.lock();
         try {
         if (status != CLOSED
