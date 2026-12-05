@@ -312,6 +312,7 @@ public class Identity {
      */
     public boolean loadPublicKey(@NonNull final byte[] publicKey) {
         try {
+            // Python Reticulum uses 64-byte concatenated public keys (X25519 32 + Ed25519 32).
             pubBytes = subarray(publicKey, 0, KEYSIZE / 8 / 2);
             sigPubBytes = subarray(publicKey, KEYSIZE / 8 / 2, publicKey.length);
 

@@ -104,9 +104,9 @@ class LinkHandshakeParityTest {
         byte[] sb = Link.signallingBytes(mtu, mode);
 
         // Simulate a link-proof packet data: SIGLENGTH/8 + ECPUBSIZE/2 + signalling bytes
-        // SIGLENGTH = 256 bits = 32 bytes, ECPUBSIZE = 64 bytes
-        // offset = 32 + 32 = 64
-        int offset = 32 + 32;
+        // SIGLENGTH = 512 bits = 64 bytes, ECPUBSIZE = 64 bytes
+        // offset = 64 + 32 = 96
+        int offset = 64 + 32;
         byte[] lpData = new byte[offset + LINK_MTU_SIZE];
         System.arraycopy(sb, 0, lpData, offset, LINK_MTU_SIZE);
 

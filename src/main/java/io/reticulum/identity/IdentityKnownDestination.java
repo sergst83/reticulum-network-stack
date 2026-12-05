@@ -72,6 +72,7 @@ public class IdentityKnownDestination {
         if (packet.getPacketType() == ANNOUNCE) {
             var destinationHash = packet.getDestinationHash();
             var destinationHashString = Hex.encodeHexString(destinationHash);
+            // Python announce: public_key(64) + name_hash(10) + random_hash(10) + [ratchet(32)] + signature(64)
             var publicKey = subarray(packet.getData(), 0, KEYSIZE / 8);
             var nameHash = subarray(packet.getData(), KEYSIZE / 8, KEYSIZE / 8 + NAME_HASH_LENGTH / 8);
             var randomHash = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10);
@@ -80,14 +81,14 @@ public class IdentityKnownDestination {
             byte[] appData = null;
 
             if (packet.getContextFlag() == FLAG_SET) {
-                ratchet = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + RATCHETSIZE / 8 + 10);
-                signature = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + RATCHETSIZE / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + RATCHETSIZE / 8 + SIGLENGTH / 8 + 10);
+                ratchet = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8);
+                signature = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8 + SIGLENGTH / 8);
 
-                if (packet.getData().length > KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + SIGLENGTH / 8 + RATCHETSIZE / 8 + 10) {
-                    appData = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + SIGLENGTH / 8 + RATCHETSIZE / 8 + 10, packet.getData().length);
+                if (packet.getData().length > KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8 + SIGLENGTH / 8) {
+                    appData = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8 + SIGLENGTH / 8, packet.getData().length);
                 }
             } else {
-                signature = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + SIGLENGTH / 8 + 10);
+                signature = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + SIGLENGTH / 8);
 
                 if (packet.getData().length > KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + SIGLENGTH / 8) {
                     appData = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + SIGLENGTH / 8, packet.getData().length);
