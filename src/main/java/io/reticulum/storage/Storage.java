@@ -23,9 +23,16 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.dizitart.no2.Nitrite;
 import org.dizitart.no2.common.mapper.SimpleNitriteMapper;
 import org.dizitart.no2.exceptions.NitriteException;
+import org.dizitart.no2.exceptions.NitriteIOException;
 import org.dizitart.no2.mvstore.MVStoreModule;
+import org.h2.mvstore.DataUtils;
+import org.h2.mvstore.MVStoreException;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
@@ -33,7 +40,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import static java.util.Objects.nonNull;
 import static java.util.function.Function.identity;
+import static org.apache.commons.lang3.BooleanUtils.isFalse;
 import static java.util.stream.Collectors.toMap;
 import static org.dizitart.no2.common.util.Iterables.setOf;
 
@@ -44,6 +53,9 @@ public final class Storage {
     private static volatile Storage STORAGE;
 
     private static final String DB_NAME = "jreticulum.db";
+    private static final String CORRUPT_SUFFIX = ".corrupt";
+    /** Start of the message of Nitrite's NitriteIOException when its MVStore recovery fails. */
+    private static final String NITRITE_REPAIR_FAILED = "Failed to repair database";
 
     //collection names
     public static final String TRANSPORT_IDENTITY = "transport_identity";
@@ -79,30 +91,126 @@ public final class Storage {
             synchronized (Storage.class) {
                 storage = STORAGE;
                 if (storage == null) {
-                    var storeModule = MVStoreModule.withConfig()
-                            .filePath(storagePath.resolve(DB_NAME).toString())
-                            .compress(true)
-                            .build();
-
-                    var documentMapper = new SimpleNitriteMapper();
-                    documentMapper.registerEntityConverter(new TransportIdentityConverter());
-                    documentMapper.registerEntityConverter(new DestinationDataConverter());
-                    documentMapper.registerEntityConverter(new PacketHashConverter());
-                    documentMapper.registerEntityConverter(new DestinationTableConverter());
-                    documentMapper.registerEntityConverter(new HopEntityConverter());
-                    documentMapper.registerEntityConverter(new PacketCacheConverter());
-                    documentMapper.registerEntityConverter(new TunnelEntityConverter());
-
-                    var builder = Nitrite.builder()
-                            .loadModule(storeModule)
-                            .loadModule(() -> setOf(documentMapper));
-
-                    STORAGE = storage = new Storage(builder.openOrCreate());
+                    STORAGE = storage = new Storage(openOrRecover(storagePath.resolve(DB_NAME)));
                 }
             }
         }
 
         return storage;
+    }
+
+    /**
+     * Opens the store and reads every collection once. If the file turns out to be corrupt
+     * (an OOM or power loss mid-write: "Chunk N not found"), it is moved aside to
+     * {@value #DB_NAME}{@value #CORRUPT_SUFFIX} and an empty store is created. Everything in
+     * it is rebuilt at runtime; only the transport identity is regenerated. Previously the
+     * exception escaped the Reticulum constructor and the node ran without the mesh until
+     * someone deleted the file by hand.
+     */
+    static Nitrite openOrRecover(Path dbFile) {
+        Nitrite db = null;
+        try {
+            db = open(dbFile);
+            readAll(db);
+            return db;
+        } catch (RuntimeException | AssertionError e) {
+            if (isFalse(isStoreCorruption(e))) {
+                throw e;
+            }
+            log.error("{} is corrupt ({}); moving it aside and starting with an empty store",
+                    dbFile, e.getMessage());
+            closeQuietly(db);
+            quarantine(dbFile);
+            return open(dbFile);
+        }
+    }
+
+    private static Nitrite open(Path dbFile) {
+        var storeModule = MVStoreModule.withConfig()
+                .filePath(dbFile.toString())
+                .compress(true)
+                .build();
+
+        var documentMapper = new SimpleNitriteMapper();
+        documentMapper.registerEntityConverter(new TransportIdentityConverter());
+        documentMapper.registerEntityConverter(new DestinationDataConverter());
+        documentMapper.registerEntityConverter(new PacketHashConverter());
+        documentMapper.registerEntityConverter(new DestinationTableConverter());
+        documentMapper.registerEntityConverter(new HopEntityConverter());
+        documentMapper.registerEntityConverter(new PacketCacheConverter());
+        documentMapper.registerEntityConverter(new TunnelEntityConverter());
+
+        return Nitrite.builder()
+                .loadModule(storeModule)
+                .loadModule(() -> setOf(documentMapper))
+                .openOrCreate();
+    }
+
+    /**
+     * Walks every collection Transport reads, so corrupt pages are found here, where the
+     * file can still be replaced, rather than later in the Reticulum constructor. The legacy
+     * packet hashlist is skipped: it is only ever cleared, never read.
+     */
+    private static void readAll(Nitrite db) {
+        db.getRepository(TransportIdentity.class).find().forEach(x -> { });
+        db.getRepository(new DestinationDataDecorator()).find().forEach(x -> { });
+        db.getRepository(DestinationTable.class).find().forEach(x -> { });
+        db.getRepository(TunnelEntity.class).find().forEach(x -> { });
+        db.getRepository(PacketCache.class).find().forEach(x -> { });
+    }
+
+    /**
+     * True if {@code e} was caused by a damaged store file (not by a lock or a bug). With
+     * assertions enabled, H2 reports some damage (e.g. while Nitrite tries its own recovery)
+     * as an {@link AssertionError} thrown from inside H2, which counts as well.
+     */
+    static boolean isStoreCorruption(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof NitriteIOException && nonNull(t.getMessage())
+                    && t.getMessage().startsWith(NITRITE_REPAIR_FAILED)) {
+                // Nitrite found the file damaged, tried its own repair and gave up; the H2
+                // exception is only in the message text, not the cause chain.
+                return true;
+            }
+            if (t instanceof AssertionError) {
+                var trace = t.getStackTrace();
+                return trace.length > 0 && trace[0].getClassName().startsWith("org.h2.");
+            }
+            if (t instanceof MVStoreException) {
+                switch (((MVStoreException) t).getErrorCode()) {
+                    case DataUtils.ERROR_FILE_CORRUPT:
+                    case DataUtils.ERROR_CHUNK_NOT_FOUND:
+                    case DataUtils.ERROR_BLOCK_NOT_FOUND:
+                    case DataUtils.ERROR_SERIALIZATION:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void closeQuietly(Nitrite db) {
+        if (db == null) {
+            return;
+        }
+        try {
+            db.close();
+        } catch (RuntimeException e) {
+            log.debug("Error closing corrupt store", e);
+        }
+    }
+
+    /** Keeps only the latest corrupt copy, for diagnosis. */
+    private static void quarantine(Path dbFile) {
+        var target = dbFile.resolveSibling(DB_NAME + CORRUPT_SUFFIX);
+        try {
+            Files.move(dbFile, target, StandardCopyOption.REPLACE_EXISTING);
+            log.warn("Corrupt store moved to {}", target);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to move corrupt store " + dbFile + " aside", e);
+        }
     }
 
     public Identity getIdentity() {
