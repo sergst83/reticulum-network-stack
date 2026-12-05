@@ -196,6 +196,7 @@ public class BackboneServerInterface extends AbstractConnectionInterface impleme
                 .option(ChannelOption.SO_REUSEADDR, true)
                 .childOption(ChannelOption.SO_KEEPALIVE, true)
                 .childOption(ChannelOption.TCP_NODELAY, true)
+                .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, BackboneClientInterface.WRITE_WATER_MARK)
                 .childHandler(new BackboneChannelInitializer(this));
 
         var bindAddress = (listenIp != null && !listenIp.isEmpty())

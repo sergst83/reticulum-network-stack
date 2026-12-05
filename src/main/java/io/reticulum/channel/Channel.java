@@ -128,8 +128,8 @@ public class Channel {
      */
     public void addMessageHandler(MessageCallbackType callback) {
         // messageCallbacks is CopyOnWriteArrayList — no lock needed for thread safety.
-        // Do NOT add synchronized here: synchronized(channel) + lock is the inverse order of
-        // receive() which holds lock then calls runCallbacks() (synchronized(channel)) → ABBA deadlock.
+        // Do NOT add synchronized here, nor take Channel.lock: callbacks run under Channel.lock
+        // (and the Link monitor), so any second lock taken here invites an ABBA deadlock.
         if (isFalse(messageCallbacks.contains(callback))) {
             messageCallbacks.add(callback);
         }
@@ -140,7 +140,12 @@ public class Channel {
         messageCallbacks.remove(callback);
     }
 
-    public synchronized void shutdown() {
+    public void shutdown() {
+        // Not synchronized: Channel.lock alone guards the callbacks and rings. With the
+        // monitor taken first, shutdown() (monitor -> lock) and receive() (lock -> monitor via
+        // runCallbacks) deadlocked when packetTimeout() tore down a Channel that was still
+        // receiving; the stuck thread was a Backbone event loop, whose unsent writes then
+        // filled the heap (musiqo, test-25b).
         lock.lock();
         try {
             messageCallbacks.clear();
@@ -207,7 +212,9 @@ public class Channel {
         }
     }
 
-    private synchronized void runCallbacks(MessageBase message) {
+    // Not synchronized: only called from receive(), which already holds Channel.lock.
+    // See shutdown() for the deadlock the monitor caused.
+    private void runCallbacks(MessageBase message) {
         for (MessageCallbackType messageCallback : messageCallbacks) {
             try {
                 if (messageCallback.apply(message)) {
