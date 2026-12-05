@@ -270,42 +270,13 @@ Welcome to:
 
 ---
 
-## 🧪 Livetest — Wire Compatibility Verification
+## 🔄 Совместимость / Compatibility
 
-Livetest — это набор интеграционных скриптов, проверяющих **wire-совместимость** Java-реализации с Python RNS 1.5.2. Каждый шаг запускает Python-сервер (reference) и Java-клиент, обменивается данными и проверяет результат.
+> ⚠️ **Wire compatibility target:** Python RNS **1.6.2** (was 1.5.2).
+>
+> 🇷🇺 **Цель wire-совместимости:** Python RNS **1.6.2** (ранее 1.5.2).
 
-### Запуск / Running
-
-```bash
-cd livetest/step12
-./run.sh          # запускает step12 против Python RNS 1.5.2
-```
-
-Python Reticulum берётся из `$RNS_SRC` (по умолчанию `$HOME/workspace/reticulum/Reticulum`), клонируется с GitHub если не найден.
-
-### Покрытие / Coverage
-
-| Step | Spec | Что проверяет |
-|------|------|---------------|
-| **1** | L-01, L-02 | Link establishment + encrypted data round-trip |
-| **2** | R-01 | Request/Response basic (string, binary, file) |
-| **3** | B-10 | Resource transfer over link (small, compressible, large, segmented) |
-| **4** | R-01 | Bidirectional request/response (Java↔Python, file with metadata) |
-| **5** | N-02 | TCP framing, MTU negotiation (16384, 2048, clamped) |
-| **6** | E-03 | Ingress control / rate limiting (announce flood, hold+drain) |
-| **7** | N-06 | git-remote-rns interop (clone, push, re-clone, concurrent requests) |
-| **8** | N-06 | Backbone multi-hop routing (Hub→NodeA→NodeB, tunnel synthesis) |
-| **9** | — | Legacy identity migration (unit tests: 64-byte key, ratchet, known destinations) |
-| **10** | B-06 | Large file transfer >1 MB (multi-part, compression, SHA-256 verification) |
-| **11** | C-01 | StringMessage over Channel (register type, send, echo, verify payload) |
-| **12** | P-02 | Receipt mechanism — SENT→DELIVERED transition, RTT measurement, 10 packets |
-| **13** | P-04/05/06, D-01/02/03 | PLAIN / SINGLE / GROUP encryption types (all three destination types) |
-| **14** | L-04, L-05, L-08 | Link lifecycle — graceful close (0xFC), peer identify (0xFB), establishment timeout |
-| **15** | C-03, C-04, C-07 | Channel API — retry on timeout, flow control burst (50 msgs), 3 channels multiplexing |
-| **16** | B-08, B-09 | Resource protocol — hash verification, transfer cancellation (RESOURCE_ICL) |
-| **17** | E-05, E-07 | Stamp enforcement + multiple Reticulum instances interop |
-
-Все шаги используют `LocalInterface` и `127.0.0.1` — никаких внешних сетей и оборудования не требуется.
+JReticulum 1.7.0 проходит полный набор livetest-ов против Python RNS 1.6.2 — все 17 шагов покрывают Packet, Link, Channel, Buffer, Resource API, encryption types и edge-cases.
 
 Создано с ❤️ для децентрализованной связи. \
 Built with ❤️ for decentralized communication.
