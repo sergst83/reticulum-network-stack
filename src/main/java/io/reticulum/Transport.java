@@ -2674,7 +2674,7 @@ public final class Transport implements ExitHandler {
 
     /**
      * Called when a spawned (non-initiator) Backbone/TCP connection has closed and been removed
-     * from {@link #getInterfaces()}. That interface object never comes back (a reconnecting peer
+     * from the active interface list. That interface object never comes back (a reconnecting peer
      * gets a new one), so links attached to it can no longer send or receive: close them now
      * instead of letting them sit ACTIVE until STALE_TIME. Runs off the caller's thread, because
      * link-closed callbacks must not run on a Netty event loop.
