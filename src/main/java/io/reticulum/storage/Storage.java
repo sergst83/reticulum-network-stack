@@ -143,6 +143,8 @@ public final class Storage {
      * {@code toMap} then threw {@code IllegalStateException: Duplicate key}, aborting the
      * whole {@code Reticulum} constructor. Duplicates are now tolerated: the newest
      * entry (by timestamp) wins and a warning is logged.
+     *
+     * @return map of destination hash to {@link DestinationData}, newest entry per hash wins
      */
     public Map<String, DestinationData> loadKnownDestinations() {
         var all = db.getRepository(new DestinationDataDecorator()).find().toList();

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Single-module Maven library, Java 11 language level: a Java port of the Python Reticulum protocol. Library version is 1.6.0; wire parity target is Python RNS 1.5.2. Entrypoint `io.reticulum.Reticulum`; `io.reticulum.Transport` is a process-wide singleton (`Transport.getInstance()`). Runnable examples are in `src/main/java/examples`; manual/test harnesses are in `src/test/java/examples`.
+Single-module Maven library, Java 11 language level: a Java port of the Python Reticulum protocol. Library version is 1.7.0; wire parity target is Python RNS 1.6.2. Entrypoint `io.reticulum.Reticulum`; `io.reticulum.Transport` is a process-wide singleton (`Transport.getInstance()`). Runnable examples are in `src/main/java/examples`; manual/test harnesses are in `src/test/java/examples`.
 
 ## Commands
 
@@ -14,7 +14,7 @@ No checkstyle/spotless/PMD/typecheck plugin is configured. Do not invent lint co
 
 ## Protocol parity (most important domain rule)
 
-Protocol constants and timing formulas are pinned to the Python reference by parity tests (`ConstantParityTest`, `ResourceConstantParityTest`, `TransportTimeoutTest`, `ChannelTimingTest`, `TokenTest`, etc.). Changing a constant, header layout, timeout, or token format without matching Python RNS 1.5.2 breaks interoperability. Java often stores times in milliseconds where the reference uses seconds; the parity tests document the conversion.
+Protocol constants and timing formulas are pinned to the Python reference by parity tests (`ConstantParityTest`, `ResourceConstantParityTest`, `TransportTimeoutTest`, `ChannelTimingTest`, `TokenTest`, etc.). Changing a constant, header layout, timeout, or token format without matching Python RNS 1.6.2 breaks interoperability. Java often stores times in milliseconds where the reference uses seconds; the parity tests document the conversion.
 
 ## Runtime artifacts — never commit
 
@@ -29,4 +29,38 @@ Protocol constants and timing formulas are pinned to the Python reference by par
 - JUnit 5 + Mockito. A plain `mvn test` constructs a real `Reticulum` in `LinkTest`'s `@BeforeAll` (even though its link test is `@Disabled`), binding TCP port 4242 and creating storage under `src/test/resources/tcp_server_node`. Keep that port free and prefer `-Dtest=...` for focused runs.
 - Most `src/test/java/examples/*` classes are manual harnesses; several are `@Disabled`.
 - `AutoInterfaceAnnounceTest` skips itself via `assumeTrue` when no multicast IPv6 interface is available.
-- `livetest/` contains manual interop shell/Python scripts, not Maven tests. They require a Python Reticulum 1.5.x checkout at `$HOME/git/Reticulum` (override with `RNS_SRC=/path`) and run `mvn -o -q test-compile`. They write only to `livetest/**/.work/` and per-run `storage/`, which are ignored by `livetest/.gitignore`.
+
+## Livetest — wire compatibility verification
+
+`livetest/` contains 17 bash scripts that verify Java ↔ Python RNS 1.6.2 wire compatibility. Each step starts a Python reference server (from a local checkout or cloned from GitHub) and runs a Java client, then checks the result.
+
+**Prerequisites:** Python Reticulum at `$RNS_SRC` (default `$HOME/workspace/reticulum/Reticulum`; override with `RNS_SRC=/path`). If not found, the script clones the latest tag from GitHub to `/tmp`.
+
+**Run a single step:**
+```bash
+cd livetest/step12 && ./run.sh
+```
+
+**Coverage matrix:**
+
+| Step | Spec | What it tests |
+|------|------|---------------|
+| 1 | L-01, L-02 | Link establishment + encrypted data round-trip |
+| 2 | R-01 | Request/Response (string, binary, file) |
+| 3 | B-10 | Resource transfer (small, compressible, large, segmented) |
+| 4 | R-01 | Bidirectional request/response (Java↔Python, file with metadata) |
+| 5 | N-02 | TCP framing, MTU negotiation (16384, 2048, clamped) |
+| 6 | E-03 | Ingress control / rate limiting (announce flood, hold+drain) |
+| 7 | N-06 | git-remote-rns interop (clone, push, re-clone, concurrent requests) |
+| 8 | N-06 | Backbone multi-hop routing (Hub→NodeA→NodeB, tunnel synthesis) |
+| 9 | — | Legacy identity migration (64-byte key, ratchet, known destinations) |
+| 10 | B-06 | Large file transfer >1 MB (multi-part, compression, SHA-256) |
+| 11 | C-01 | StringMessage over Channel (register type, send, echo, verify) |
+| 12 | P-02 | Receipt mechanism — SENT→DELIVERED transition, RTT measurement |
+| 13 | P-04/05/06, D-01/02/03 | PLAIN / SINGLE / GROUP encryption types |
+| 14 | L-04, L-05, L-08 | Link lifecycle — graceful close, peer identify, timeout |
+| 15 | C-03, C-04, C-07 | Channel retry, flow control burst, 3-channel multiplexing |
+| 16 | B-08, B-09 | Resource hash verification, transfer cancellation (RESOURCE_ICL) |
+| 17 | E-05, E-07 | Stamp enforcement + multiple Reticulum instances |
+
+All steps use `LocalInterface` and `127.0.0.1` — no external network or hardware required.

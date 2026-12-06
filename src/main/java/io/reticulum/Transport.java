@@ -504,7 +504,7 @@ public final class Transport implements ExitHandler {
             }
         }
 
-        Scheduler.scheduleWithFixedDelaySafe(() -> INSTANCE.jobs(), JOB_INTERVAL, MILLISECONDS);
+        Scheduler.scheduleWithFixedDelaySafe(() -> reticulum.runPeriodicJob(INSTANCE::jobs), JOB_INTERVAL, MILLISECONDS);
 
         log.info("Transport instance {} started", transport.identity.getHexHash());
 
@@ -732,6 +732,11 @@ public final class Transport implements ExitHandler {
                     var serialisedPaths = new HashMap<String, HopEntity>();
                     for (String destinationHash : tunnelPaths.keySet()) {
                         var de = tunnelPaths.get(destinationHash);
+                        var pkt = de.getPacket();
+                        if (isNull(pkt)) {
+                            log.debug("Skipping tunnel path entry with null packet for {}", destinationHash);
+                            continue;
+                        }
                         var hopEntity = HopEntity.builder()
                                 .timestamp(de.getTimestamp())
                                 .via(de.getVia())
@@ -739,10 +744,10 @@ public final class Transport implements ExitHandler {
                                 .expires(de.getExpires())
                                 .randomBlobs(de.getRandomBlobs())
                                 .interfaceHash(interfaceHash)
-                                .packetHash(de.getPacket().getHash())
+                                .packetHash(pkt.getHash())
                                 .build();
                         serialisedPaths.put(destinationHash, hopEntity);
-                        cache(de.getPacket(), true);
+                        cache(pkt, true);
                     }
 
                     serialisedTunnels.add(
@@ -2678,6 +2683,8 @@ public final class Transport implements ExitHandler {
      * gets a new one), so links attached to it can no longer send or receive: close them now
      * instead of letting them sit ACTIVE until STALE_TIME. Runs off the caller's thread, because
      * link-closed callbacks must not run on a Netty event loop.
+     *
+     * @param iface the connection interface that was detached
      */
     public void interfaceDetached(ConnectionInterface iface) {
         if (iface == null) {

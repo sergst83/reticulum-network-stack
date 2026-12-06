@@ -131,44 +131,58 @@ package examples;
 import io.reticulum.Reticulum;
 import io.reticulum.destination.Destination;
 import io.reticulum.destination.DestinationType;
-import io.reticulum.destination.ProofStrategy;
-import io.reticulum.interfaces.tcp.TCPServerInterface;
+import io.reticulum.destination.Direction;
+import io.reticulum.identity.Identity;
+import io.reticulum.packet.Packet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static io.reticulum.destination.ProofStrategy.PROVE_ALL;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 public class ReticulumServer {
     private static final Logger log = LogManager.getLogger(ReticulumServer.class);
 
-    public static void main(String[] args) {
-        try {
-            Reticulum reticulum = new Reticulum();
-            reticulum.start();
-
-            TCPServerInterface serverIf = new TCPServerInterface("server", "0.0.0.0", 4242);
-            reticulum.addInterface(serverIf);
-
-            Destination service = reticulum.registerDestination(
-                    "example.service",
-                    DestinationType.SINGLE,
-                    ProofStrategy.FULL
-            );
-            service.announce();
-
-            log.info("✅ Сервер запущен. Ожидаем пакеты...");
-
-            // Обработка входящих пакетов
-            service.setIncomingPacketCallback(packet -> {
-                log.info("📥 Получено: {}", new String(packet.getData()));
-
-                var response = new Packet(packet.getSender(), "Ответ от сервера!".getBytes());
-                response.send();
-            });
-
-            Thread.currentThread().join(); // keep alive
-
-        } catch (Exception e) {
-            log.error("Ошибка сервера", e);
+    public static void main(String[] args) throws Exception {
+        // Create config directory and identity if they don't exist
+        var configDir = Path.of("server_config");
+        Files.createDirectories(configDir);
+        var identityPath = configDir.resolve("identity");
+        Identity identity;
+        if (Files.exists(identityPath)) {
+            identity = Identity.fromFile(identityPath);
+        } else {
+            var newIdentity = new Identity();
+            Files.write(identityPath, newIdentity.toBytes());
+            identity = newIdentity;
         }
+
+        // Initialize Reticulum — this starts all configured interfaces automatically
+        var reticulum = new Reticulum(configDir.toString());
+
+        // Create a destination that listens for incoming packets
+        var destination = new Destination(identity, Direction.IN, DestinationType.SINGLE, "myapp", "service");
+        destination.setProofStrategy(PROVE_ALL);
+
+        // Register a packet handler — receives (data, packet)
+        destination.setPacketCallback((data, packet) -> {
+            log.info("Received {} bytes from {}", data != null ? data.length : 0,
+                    packet.getDestination() != null ? "link" : "network");
+
+            // Echo back
+            var reply = new Packet(packet.getDestination(), "echo: " + new String(data, UTF_8));
+            reply.send();
+        });
+
+        // Announce so peers can discover us
+        destination.announce();
+        log.info("Server ready. Destination: {}", destination.getHexHash());
+
+        // Keep alive
+        Thread.currentThread().join();
     }
 }
    ```
@@ -180,37 +194,87 @@ public class ReticulumServer {
 package examples;
 
 import io.reticulum.Reticulum;
-import io.reticulum.Resolver;
+import io.reticulum.Transport;
 import io.reticulum.destination.Destination;
-import io.reticulum.interfaces.tcp.TCPClientInterface;
+import io.reticulum.destination.DestinationType;
+import io.reticulum.destination.Direction;
+import io.reticulum.identity.Identity;
 import io.reticulum.packet.Packet;
+import org.apache.commons.codec.binary.Hex;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import static io.reticulum.destination.IdentityKnownDestination.recall;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 public class ReticulumClient {
-    public static void main(String[] args) {
-        try {
-            Reticulum reticulum = new Reticulum();
-            reticulum.start();
-
-            TCPClientInterface clientIf = new TCPClientInterface("client", "127.0.0.1", 4242);
-            reticulum.addInterface(clientIf);
-
-            Resolver resolver = new Resolver(reticulum);
-            Destination remote = resolver.waitForAnnounce("example.service");
-
-            if (remote != null) {
-                System.out.println("📡 Найден сервис: " + remote.getHash());
-
-                Packet packet = new Packet(remote.getHash(), "Привет от клиента!".getBytes());
-                packet.send();
-
-                System.out.println("📤 Пакет отправлен!");
-            }
-
-            Thread.currentThread().join();
-
-        } catch (Exception e) {
-            e.printStackTrace();
+    public static void main(String[] args) throws Exception {
+        var configDir = Path.of("client_config");
+        Files.createDirectories(configDir);
+        var identityPath = configDir.resolve("identity");
+        Identity identity;
+        if (Files.exists(identityPath)) {
+            identity = Identity.fromFile(identityPath);
+        } else {
+            var newIdentity = new Identity();
+            Files.write(identityPath, newIdentity.toBytes());
+            identity = newIdentity;
         }
+
+        var reticulum = new Reticulum(configDir.toString());
+        var transport = Transport.getInstance();
+
+        // The server's destination hash — in practice learned via announce
+        // Replace with the actual hex hash from the server's getHexHash()
+        byte[] serverHash = Hex.decodeHex("00000000000000000000000000000000".toCharArray());
+
+        // Wait for a path to the server
+        if (!transport.awaitPath(serverHash, 10_000, null)) {
+            System.err.println("No path to server");
+            return;
+        }
+
+        // Recall the server's identity from the announce
+        var serverIdentity = recall(serverHash);
+        if (serverIdentity == null) {
+            System.err.println("Could not recall server identity");
+            return;
+        }
+
+        // Create an outgoing destination to the server
+        var serverDestination = new Destination(
+                serverIdentity, Direction.OUT, DestinationType.SINGLE, "myapp", "service");
+
+        // Establish a link to the server
+        var link = new io.reticulum.link.Link(serverDestination);
+        var established = new CountDownLatch(1);
+        link.setLinkEstablishedCallback(l -> {
+            System.out.println("Link established, RTT: " + l.getRtt() + "ms");
+            established.countDown();
+        });
+
+        if (!established.await(10, TimeUnit.SECONDS)) {
+            System.err.println("Link not established");
+            return;
+        }
+
+        // Send a packet with receipt
+        var packet = new Packet(link, "Hello from client!".getBytes(UTF_8));
+        var receipt = packet.send();
+        if (receipt != null) {
+            var delivered = new CountDownLatch(1);
+            receipt.setDeliveryCallback(r -> {
+                System.out.println("Packet delivered! RTT: " + r.getRtt() + "ms");
+                delivered.countDown();
+            });
+            delivered.await(10, TimeUnit.SECONDS);
+        }
+
+        link.teardown();
+        reticulum.exitHandler();
     }
 }
 ```
@@ -267,6 +331,16 @@ Welcome to:
 - GitHub: [JReticulum](https://github.com/sergst83/reticulum-network-stack)
 - [LXMF (Java)](https://github.com/jschulthess/lightweight-extensible-message-format) (EN)
 - [LXST (Java)](https://github.com/jschulthess/lightweight-extensible-signal-transport) (EN)
+
+---
+
+## 🔄 Совместимость / Compatibility
+
+> ⚠️ **Wire compatibility target:** Python RNS **1.6.2** (was 1.5.2).
+>
+> 🇷🇺 **Цель wire-совместимости:** Python RNS **1.6.2** (ранее 1.5.2).
+
+JReticulum 1.7.0 проходит полный набор livetest-ов против Python RNS 1.6.2 — все 17 шагов покрывают Packet, Link, Channel, Buffer, Resource API, encryption types и edge-cases.
 
 Создано с ❤️ для децентрализованной связи. \
 Built with ❤️ for decentralized communication.

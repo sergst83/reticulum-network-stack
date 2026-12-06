@@ -158,9 +158,9 @@ public class Channel {
                     outlet.setPacketTimeoutCallback(envelope.getPacket(), null, null);
                     outlet.setPacketDeliveredCallback(envelope.getPacket(), null);
                 }
-                txRing.clear();
-                rxRing.clear();
             }
+            txRing.clear();
+            rxRing.clear();
         } finally {
             lock.unlock();
         }

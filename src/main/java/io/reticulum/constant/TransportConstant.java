@@ -64,7 +64,7 @@ public class TransportConstant {
     /** Default interface gravity. */
     public static final int DEFAULT_GRAVITY = 0;
     public static final long LINK_TIMEOUT = (long) (STALE_TIME * 1.25);
-    public static final int REVERSE_TIMEOUT = 8 * 60;      // Reverse table entries are removed after 8 minutes
+    public static final int REVERSE_TIMEOUT = 3 * 60;      // Reverse table entries removed after 3 minutes (Python RNS 1.5.2)
     public static final int DESTINATION_TIMEOUT = 60 * 60 * 24 * 7;   // Destination table entries are removed if unused for one week
     public static final int MAX_RECEIPTS = 1024;   // Maximum number of receipts to keep track of
     public static final int MAX_RATE_TIMESTAMPS = 16;  // Maximum number of announce timestamps to keep per destination
@@ -75,6 +75,20 @@ public class TransportConstant {
     public static final int HASHLIST_MAXSIZE = 1000000;
     public static final int MAX_PR_TAGS = 32_000;
     public static final long TABLES_CULL_INTERVAL = 5_000; //ms
+
+    /** Linger time for never-used paths on non-leaf transport instances. */
+    public static final long UNUSED_PATH_LINGER = 60 * 60 * 1L / 4; // 1.75 hours
+    /** Linger time for never-used paths on leaf (non-transport) instances. */
+    public static final long UNUSED_PATH_LINGER_LEAF = 60 * 12; // 12 minutes
+    /** Linger time for pathless and never-used destinations. */
+    public static final long UNUSED_DESTINATION_LINGER = 60 * 6; // 6 minutes
+
+    // Stamp enforcement constants (Python RNS 1.5.2+)
+    public static final boolean STAMPS_ENABLED = true;
+    public static final boolean STAMPS_ENFORCED = true;
+    public static final boolean LR_STAMPS_ENFORCED = true;
+    public static final int STAMP_COST_CAP = 100;
+    public static final double LR_COST = 12.5;
 
     /**
      * Cap on the number of most-recent random blobs kept per destination in
@@ -87,5 +101,6 @@ public class TransportConstant {
      * per-destination footprint to ~1 KB.
      */
     public static final int MAX_RANDOM_BLOBS = 64;
+    public static final int PERSIST_RANDOM_BLOBS = 32;   // Max random blobs to persist to disk (Python constant)
 
 }
