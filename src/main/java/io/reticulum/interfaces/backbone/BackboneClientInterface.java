@@ -2,12 +2,14 @@ package io.reticulum.interfaces.backbone;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.netty.bootstrap.Bootstrap;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelOutboundInvoker;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.WriteBufferWaterMark;
 import io.reticulum.Transport;
 import io.reticulum.interfaces.AbstractConnectionInterface;
 import io.reticulum.interfaces.ConnectionInterface;
@@ -26,6 +28,7 @@ import java.util.Optional;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.util.Objects.isNull;
 import static java.util.Objects.nonNull;
@@ -99,6 +102,16 @@ public class BackboneClientInterface extends AbstractConnectionInterface impleme
     // ── Runtime state ────────────────────────────────────────────────────────
 
     private Timer timer;
+
+    /**
+     * Unsent bytes at which a Backbone channel stops accepting packets (high) and accepts
+     * them again (low). Netty's default high mark of 64 KiB would drop packets during
+     * ordinary bursts; this still caps what a stalled connection can hold.
+     */
+    static final WriteBufferWaterMark WRITE_WATER_MARK = new WriteBufferWaterMark(1 << 20, 4 << 20);
+    private static final long DROP_LOG_INTERVAL_MS = 60_000;
+    private final AtomicLong droppedWrites = new AtomicLong();
+    private final AtomicLong lastDropLog = new AtomicLong();
     // volatile: written by the timer/reconnect thread, read by Transport threads in processOutgoing()
     private volatile ChannelFuture channelFuture;
     private volatile Channel channel;
@@ -214,7 +227,19 @@ public class BackboneClientInterface extends AbstractConnectionInterface impleme
                     log.debug("processOutgoing: no active channel on {}, dropping packet during reconnect", this);
                     return;
                 }
-                maybeChannel.get().writeAndFlush(os.toByteArray());
+                var ch = maybeChannel.get();
+                if (isFalse(ch.isWritable())) {
+                    // Unsent writes are past the high water mark: the peer is not reading, or
+                    // this channel's event loop is stuck. Netty queues writes from other threads
+                    // without limit, so writing on would only fill the heap (musiqo, test-25b:
+                    // a deadlocked Backbone loop led to an OOM four hours later). Drop instead,
+                    // as a congested Reticulum interface would.
+                    logDroppedWrite();
+                    return;
+                }
+                // A ByteBuf, not a byte[]: Netty counts a byte[] as 8 bytes toward the water
+                // mark, so writability would hardly ever change.
+                ch.writeAndFlush(Unpooled.wrappedBuffer(os.toByteArray()));
 
                 txb.accumulateAndGet(BigInteger.valueOf(data.length), BigInteger::add);
 
@@ -226,6 +251,16 @@ public class BackboneClientInterface extends AbstractConnectionInterface impleme
                 log.error("Exception while transmitting via {}, tearing down interface.", this, e);
                 teardown();
             }
+        }
+    }
+
+    private void logDroppedWrite() {
+        long dropped = droppedWrites.incrementAndGet();
+        long now = System.currentTimeMillis();
+        long last = lastDropLog.get();
+        if (now - last >= DROP_LOG_INTERVAL_MS && lastDropLog.compareAndSet(last, now)) {
+            log.warn("{} is not writable (peer not reading or event loop stuck); "
+                    + "dropping outbound packets, {} dropped so far", this, dropped);
         }
     }
 
@@ -254,6 +289,7 @@ public class BackboneClientInterface extends AbstractConnectionInterface impleme
                     .channel(BackboneTransport.socketChannelClass())
                     .option(ChannelOption.SO_KEEPALIVE, true)
                     .option(ChannelOption.TCP_NODELAY,  true)
+                    .option(ChannelOption.WRITE_BUFFER_WATER_MARK, WRITE_WATER_MARK)
                     .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) connectTimeout)
                     .handler(new BackboneChannelInitializer(this));
 
