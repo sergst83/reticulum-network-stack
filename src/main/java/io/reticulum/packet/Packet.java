@@ -399,10 +399,9 @@ public class Packet implements TPacket {
                         if (packetType == ANNOUNCE) {
                             //Announce packets are not encrypted
                             ciphertext = this.data;
-                        } else {
-                            //Non-announce transport packets are encrypted with the destination's method
-                            ciphertext = destination.encrypt(data);
                         }
+                        // Python RNS 1.6.2 Packet.pack() does not encrypt non-announce HEADER_2 packets;
+                        // transport forwarding rewrites raw bytes rather than repacking through this path.
                     } else {
                         throw new IllegalStateException("Packet with header type 2 must have a transport ID");
                     }

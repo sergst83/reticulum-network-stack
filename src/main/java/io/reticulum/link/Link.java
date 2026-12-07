@@ -969,20 +969,8 @@ public class Link extends AbstractDestination {
                 }
                 updatePhyStats(packet);
                 linkClosed();
-                return;
             }
         } catch (Exception ignore) { }
-        // Fallback: if we cannot decrypt but packet context is LINKCLOSE, still close
-        if (packet.getContext() == PacketContextType.LINKCLOSE) {
-            this.status = CLOSED;
-            if (initiator) {
-                teardownReason = DESTINATION_CLOSED;
-            } else {
-                teardownReason = INITIATOR_CLOSED;
-            }
-            updatePhyStats(packet);
-            linkClosed();
-        }
     }
 
     private void updatePhyStats(Packet packet) {
@@ -1357,7 +1345,7 @@ public class Link extends AbstractDestination {
     }
 
     @SneakyThrows
-    public void receive(Packet packet) {
+    public synchronized void receive(Packet packet) {
         watchdogLock.lock();
         try {
         if (status != CLOSED

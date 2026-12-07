@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Single-module Maven library, Java 11 language level: a Java port of the Python Reticulum protocol. Library version is 1.7.0; wire parity target is Python RNS 1.6.2. Entrypoint `io.reticulum.Reticulum`; `io.reticulum.Transport` is a process-wide singleton (`Transport.getInstance()`). Runnable examples are in `src/main/java/examples`; manual/test harnesses are in `src/test/java/examples`.
+Single-module Maven library, Java 11 language level: a Java port of the Python Reticulum protocol. Library version is 1.7.1; wire parity target is Python RNS 1.6.2. Entrypoint `io.reticulum.Reticulum`; `io.reticulum.Transport` is a process-wide singleton (`Transport.getInstance()`). Runnable examples are in `src/main/java/examples`; manual/test harnesses are in `src/test/java/examples`.
 
 ## Commands
 

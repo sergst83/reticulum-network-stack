@@ -200,42 +200,31 @@ class LinkFailureRecoveryTest {
     }
 
     // -----------------------------------------------------------------------
-    // 5. Teardown packet with LINKCLOSE context closes link via fallback path
+    // 5. Teardown packet must be authenticated (Python RNS 1.6.2 parity)
     // -----------------------------------------------------------------------
 
     @Test
-    void teardown_packet_link_close_context_closes_link() throws Exception {
+    void teardown_packet_does_not_close_on_undecryptable_linkclose() throws Exception {
         Destination dest = new Destination(null, Direction.OUT, SINGLE, "test", "dest");
         Link link = new Link(dest);
 
-        // Use public setters (Link has Lombok @Setter) instead of reflection
         link.setStatus(LinkStatus.ACTIVE);
         byte[] linkId = new byte[16];
         java.util.Arrays.fill(linkId, (byte) 0x42);
         link.setLinkId(linkId);
         link.setToken(new io.reticulum.cryptography.Token(new byte[64]));
 
-        // Create a teardown packet with LINKCLOSE context.
-        // Since we cannot decrypt with the correct key, teardownPacket falls
-        // back to the context-based check and still closes the link.
+        // Context is LINKCLOSE but payload cannot be decrypted/validated as link_id.
+        // Python Link.teardown_packet() ignores such packets.
         Packet teardownPacket = new Packet(link, linkId, PacketContextType.LINKCLOSE);
 
-        // Call teardownPacket via reflection
         java.lang.reflect.Method teardownPacketMethod = Link.class.getDeclaredMethod(
                 "teardownPacket", Packet.class);
         teardownPacketMethod.setAccessible(true);
         teardownPacketMethod.invoke(link, teardownPacket);
 
-        // Verify status is CLOSED
-        assertEquals(LinkStatus.CLOSED, link.getStatus(),
-                "teardownPacket() should set status to CLOSED");
-
-        // Verify teardown reason (initiator receives DESTINATION_CLOSED)
-        Field teardownReasonField = Link.class.getDeclaredField("teardownReason");
-        teardownReasonField.setAccessible(true);
-        TeardownSession reason = (TeardownSession) teardownReasonField.get(link);
-        assertEquals(TeardownSession.DESTINATION_CLOSED, reason,
-                "teardownPacket() should set reason to DESTINATION_CLOSED for initiator");
+        assertEquals(LinkStatus.ACTIVE, link.getStatus(),
+                "undecryptable LINKCLOSE must not close link (Python parity)");
     }
 
     // -----------------------------------------------------------------------

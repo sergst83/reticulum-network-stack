@@ -77,13 +77,14 @@ public class TransportConstant {
     public static final long TABLES_CULL_INTERVAL = 5_000; //ms
 
     /** Linger time for never-used paths on non-leaf transport instances. */
-    public static final long UNUSED_PATH_LINGER = 60 * 60 * 1L / 4; // 1.75 hours
+    // Python RNS 1.6.2: UNUSED_PATH_LINGER = 60*60*1.75 (seconds)
+    public static final long UNUSED_PATH_LINGER = (long) (60 * 60 * 1.75); // 1.75 hours (6300s)
     /** Linger time for never-used paths on leaf (non-transport) instances. */
     public static final long UNUSED_PATH_LINGER_LEAF = 60 * 12; // 12 minutes
     /** Linger time for pathless and never-used destinations. */
     public static final long UNUSED_DESTINATION_LINGER = 60 * 6; // 6 minutes
 
-    // Stamp enforcement constants (Python RNS 1.5.2+)
+    // Stamp enforcement constants (Python RNS 1.6.2; declared for parity, not yet wired into Java logic)
     public static final boolean STAMPS_ENABLED = true;
     public static final boolean STAMPS_ENFORCED = true;
     public static final boolean LR_STAMPS_ENFORCED = true;
