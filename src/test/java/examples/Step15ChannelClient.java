@@ -46,6 +46,25 @@ public class Step15ChannelClient {
         System.exit(1);
     }
 
+    /**
+     * Waits until the channel's send window has capacity, then sends. The
+     * reference {@code Channel.send()} raises when the link is not ready, so
+     * callers must respect {@code is_ready_to_send()} (see
+     * {@code Examples/Channel.py}), otherwise a tight send loop overflows the
+     * window after the first packet.
+     */
+    private static void sendWhenReady(Channel channel, io.reticulum.message.MessageBase message)
+            throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(RECV_TIMEOUT_S);
+        while (!channel.isReadyToSend()) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("channel never became ready to send");
+            }
+            Thread.sleep(5);
+        }
+        channel.send(message);
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length != 2) {
             System.err.println("usage: Step15ChannelClient <config-dir> <destination-hash-hex>");
@@ -131,7 +150,7 @@ public class Step15ChannelClient {
         // Send 10 messages
         for (int i = 0; i < 10; i++) {
             var msg = new StringMessage(("retry-test-" + i).getBytes(UTF_8));
-            channel.send(msg);
+            sendWhenReady(channel, msg);
         }
         report("15a", "sent 10 messages");
 
@@ -178,7 +197,7 @@ public class Step15ChannelClient {
         report("15b", "sending burst of " + FLOW_CONTROL_BURST + " messages");
         for (int i = 0; i < FLOW_CONTROL_BURST; i++) {
             var msg = new StringMessage(("flow-" + i).getBytes(UTF_8));
-            channel.send(msg);
+            sendWhenReady(channel, msg);
         }
 
         if (!latch.await(RECV_TIMEOUT_S, TimeUnit.SECONDS)) {
@@ -229,7 +248,7 @@ public class Step15ChannelClient {
         // Send one message to each of 3 channels
         for (int i = 1; i <= 3; i++) {
             var msg = new StringMessage(("ch-" + i).getBytes(UTF_8));
-            channel.send(msg);
+            sendWhenReady(channel, msg);
         }
         report("15c", "sent 3 messages to 3 channels");
 

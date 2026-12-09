@@ -67,7 +67,7 @@ public class Step17StampClient {
 
         // Wait for receipt
         var delivered = false;
-        var deadline = System.nanoTime() + (int) TimeUnit.SECONDS.toNanos(30);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (System.nanoTime() < deadline) {
             var status = receipt.getStatus();
             if (status == PacketReceiptStatus.DELIVERED) {

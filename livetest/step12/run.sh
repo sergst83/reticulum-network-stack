@@ -21,6 +21,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+source "$HERE/../lib/configs.sh"
 
 # ---------------------------------------------------------------------------
 # RNS_SRC: check $HOME first, then clone from GitHub to /tmp if needed.
@@ -95,6 +96,7 @@ trap cleanup EXIT
 say() { printf '\n=== %s ===\n' "$1"; }
 
 mkdir -p "$WORK" "$PY_CONFIG" "$JAVA_CONFIG"
+write_step_configs 12 "$PY_CONFIG" "$JAVA_CONFIG"
 rm -f "$PY_LOG" "$JAVA_LOG"
 rm -rf "$PY_CONFIG/storage" "$JAVA_CONFIG/storage"
 
@@ -103,7 +105,7 @@ say "Checking prerequisites"
 
 ensure_rns_src || exit 0
 
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c \
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c \
     'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
 if [[ -z "$PY_VERSION" ]]; then
     echo "SKIP: could not determine RNS version at $RNS_SRC"
@@ -129,7 +131,7 @@ rm -f "$WORK/server_stdin"
 mkfifo "$WORK/server_stdin"
 exec 9<> "$WORK/server_stdin"
 
-PYTHONPATH="$RNS_SRC" python3 -u -c "
+PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -u -c "
 import RNS
 import sys
 import time
@@ -160,12 +162,16 @@ def packet_received(packet):
     return False
 
 link = None
-def on_link_established(link):
+def on_link_established(established_link):
     global link
-    link = link
+    link = established_link
     print('[step12-server] link established, ready for packets', flush=True)
 
-dest = RNS.Destination(reticulum.identity, RNS.Destination.IN, RNS.Destination.SINGLE, 'step12', 'receipt')
+identity = RNS.Identity()
+dest = RNS.Destination(identity, RNS.Destination.IN, RNS.Destination.SINGLE, 'step12', 'receipt')
+# Prove every DATA packet, so the sender's receipts resolve to DELIVERED
+# (the reference default is PROVE_NONE).
+dest.set_proof_strategy(RNS.Destination.PROVE_ALL)
 dest.set_link_established_callback(on_link_established)
 dest.set_packet_callback(packet_received)
 print('[step12-server] destination: %s' % dest.hexhash, flush=True)
@@ -243,7 +249,7 @@ fi
 
 # Check that receipts transitioned to DELIVERED
 if grep -q "DELIVERED.*count" "$JAVA_LOG" 2>/dev/null; then
-    DELIVERED_COUNT="$(grep -oP '(?<=DELIVERED count ).*' "$JAVA_LOG" | tail -1)"
+    DELIVERED_COUNT="$(sed -nE 's/.*DELIVERED count (.*)/\1/p' "$JAVA_LOG" | tail -1)"
     echo "  Receipts delivered: $DELIVERED_COUNT"
     ((PASS_COUNT++))
 else

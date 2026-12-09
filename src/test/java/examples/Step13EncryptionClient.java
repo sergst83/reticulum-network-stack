@@ -5,28 +5,36 @@ import io.reticulum.Transport;
 import io.reticulum.destination.Destination;
 import io.reticulum.destination.DestinationType;
 import io.reticulum.destination.Direction;
+import io.reticulum.identity.Identity;
 import io.reticulum.link.Link;
 import io.reticulum.link.LinkStatus;
 import io.reticulum.packet.Packet;
-import io.reticulum.packet.PacketReceipt;
 import io.reticulum.packet.PacketReceiptStatus;
 import org.apache.commons.codec.binary.Hex;
 
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static java.util.Objects.nonNull;
 import static io.reticulum.identity.IdentityKnownDestination.recall;
 
 /**
  * Step 13: Destination encryption types — PLAIN, SINGLE, GROUP (P-04/05/06, D-01/02/03).
  * <p>
  * Tests that each destination type correctly encrypts/decrypts packets against
- * a Python RNS 1.5.2 peer.
+ * a Python RNS peer.
  * <p>
- * Usage: {@code Step13EncryptionClient <config-dir> <plain-hash> <single-hash> <group-hash>}
+ * PLAIN and GROUP destinations cannot be announced (RNS only announces SINGLE
+ * destinations) and cannot carry links (a link needs the destination identity
+ * key material). They are exercised with directly addressed packets instead:
+ * the Python server logs the two destination hashes and the GROUP key, and the
+ * client builds matching outbound destinations plus pre-agreed inbound echo
+ * destinations from the same material.
+ * <p>
+ * Usage: {@code Step13EncryptionClient <config-dir> <plain-hash> <single-hash>
+ * <group-hash> <group-public-key> <group-key>}
  * Exits 0 on success, 1 on failure.
  */
 public class Step13EncryptionClient {
@@ -49,8 +57,8 @@ public class Step13EncryptionClient {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 4) {
-            System.err.println("usage: Step13EncryptionClient <config-dir> <plain> <single> <group>");
+        if (args.length != 6) {
+            System.err.println("usage: Step13EncryptionClient <config-dir> <plain> <single> <group> <group-pub> <group-key>");
             System.exit(2);
         }
 
@@ -58,69 +66,101 @@ public class Step13EncryptionClient {
         var hashPlain = Hex.decodeHex(args[1].trim());
         var hashSingle = Hex.decodeHex(args[2].trim());
         var hashGroup = Hex.decodeHex(args[3].trim());
+        var groupPubKey = Hex.decodeHex(args[4].trim());
+        var groupKey = Hex.decodeHex(args[5].trim());
 
         new Reticulum(configDir);
         var transport = Transport.getInstance();
 
-        // Test each destination type
-        testDestination("plain", hashPlain, DestinationType.PLAIN, transport, configDir);
-        testDestination("single", hashSingle, DestinationType.SINGLE, transport, configDir);
-        testDestination("group", hashGroup, DestinationType.GROUP, transport, configDir);
+        // SINGLE first: awaiting its announce guarantees the interface is
+        // connected before the unannounced PLAIN/GROUP packets are sent.
+        testSingle(hashSingle, transport);
+        testPlain(hashPlain);
+        testGroup(hashGroup, groupPubKey, groupKey);
 
         System.out.println();
-        System.out.println("[step13] All encryption types verified against Python RNS 1.5.2.");
+        System.out.println("[step13] All encryption types verified against Python RNS.");
         System.out.println("[step13] RESULT: PASS");
         System.exit(0);
     }
 
-    private static void testDestination(String type, byte[] hash, DestinationType destType,
-                                         Transport transport, String configDir) throws Exception {
-        report(type, "start", "hash=" + Hex.encodeHexString(hash) + " type=" + destType);
+    /**
+     * PLAIN destinations carry no key material and are not announced, so the
+     * probe is sent as a directly addressed packet and the server echoes it to
+     * a pre-agreed PLAIN destination hash that both sides can derive.
+     */
+    private static void testPlain(byte[] hash) throws Exception {
+        report("plain", "start", "hash=" + Hex.encodeHexString(hash) + " type=PLAIN");
 
-        // Resolve path
-        report(type, "path", "awaiting path");
-        if (!transport.awaitPath(hash, PATH_TIMEOUT_MS, null)) {
-            fail(type, "path", "no path to destination");
+        var destination = new Destination(null, Direction.OUT, DestinationType.PLAIN, APP_NAME, "plain");
+        if (!Arrays.equals(destination.getHash(), hash)) {
+            fail("plain", "hash", "derived=" + Hex.encodeHexString(destination.getHash()));
         }
-        report(type, "path", "hops=" + transport.hopsTo(hash));
 
-        // Recall identity
+        var echoDestination = new Destination(null, Direction.IN, DestinationType.PLAIN, APP_NAME, "plain-echo");
+        var received = new AtomicReference<byte[]>();
+        var latch = new CountDownLatch(1);
+        echoDestination.setPacketCallback((data, packet) -> {
+            received.set(data);
+            latch.countDown();
+        });
+
+        var probe = PROBE_TEXT.getBytes();
+        new Packet(destination, probe).send();
+        report("plain", "send", "sent " + probe.length + " bytes unencrypted");
+
+        if (!latch.await(RECV_TIMEOUT_S, TimeUnit.SECONDS)) {
+            fail("plain", "recv", "no echo within " + RECV_TIMEOUT_S + "s");
+        }
+        if (!Arrays.equals(probe, received.get())) {
+            fail("plain", "verify", "echo mismatch");
+        }
+
+        report("plain", "done", "PASS");
+        System.out.println("[step13-plain] RESULT: PASS");
+    }
+
+    private static void testSingle(byte[] hash, Transport transport) throws Exception {
+        report("single", "start", "hash=" + Hex.encodeHexString(hash) + " type=SINGLE");
+
+        report("single", "path", "awaiting path");
+        if (!transport.awaitPath(hash, PATH_TIMEOUT_MS, null)) {
+            fail("single", "path", "no path to destination");
+        }
+        report("single", "path", "hops=" + transport.hopsTo(hash));
+
         var identity = recall(hash);
         if (identity == null) {
-            fail(type, "identity", "could not recall identity");
+            fail("single", "identity", "could not recall identity");
         }
-        report(type, "identity", "recalled");
+        report("single", "identity", "recalled");
 
-        // Create destination with correct type
-        var destination = new Destination(identity, Direction.OUT, destType, APP_NAME, type);
+        var destination = new Destination(identity, Direction.OUT, DestinationType.SINGLE, APP_NAME, "single");
 
-        // Establish link
         var established = new CountDownLatch(1);
         var link = new Link(destination);
         link.setLinkEstablishedCallback(l -> {
-            report(type, "link", "established mode=" + l.getMode() + " rtt=" + l.getRtt() + "ms");
+            report("single", "link", "established mode=" + l.getMode() + " rtt=" + l.getRtt() + "ms");
             established.countDown();
         });
 
         if (!established.await(LINK_TIMEOUT_S, TimeUnit.SECONDS)) {
-            fail(type, "link", "not established within " + LINK_TIMEOUT_S + "s");
+            fail("single", "link", "not established within " + LINK_TIMEOUT_S + "s");
         }
         if (link.getStatus() != LinkStatus.ACTIVE) {
-            fail(type, "link", "status=" + link.getStatus());
+            fail("single", "link", "status=" + link.getStatus());
         }
 
-        // Send packet with receipt and wait for echo
         var probe = PROBE_TEXT.getBytes();
-        report(type, "send", "sending " + probe.length + " bytes");
+        report("single", "send", "sending " + probe.length + " bytes");
 
         var received = new AtomicReference<byte[]>();
         var latch = new CountDownLatch(1);
 
-        // Register a packet callback on the link to catch the echo
         link.setPacketCallback((data, p) -> {
-            if (p != null && p.getData() != null) {
-                report(type, "recv", "echo received " + p.getData().length + " bytes");
-                received.set(p.getData());
+            if (data != null) {
+                report("single", "recv", "echo received " + data.length + " bytes");
+                received.set(data);
                 latch.countDown();
             }
         });
@@ -128,45 +168,84 @@ public class Step13EncryptionClient {
         var packet = new Packet(link, probe);
         var receipt = packet.send();
         if (receipt == null) {
-            fail(type, "send", "null receipt");
+            fail("single", "send", "null receipt");
         }
 
-        // Wait for echo
         if (!latch.await(RECV_TIMEOUT_S, TimeUnit.SECONDS)) {
-            fail(type, "recv", "no echo within " + RECV_TIMEOUT_S + "s");
+            fail("single", "recv", "no echo within " + RECV_TIMEOUT_S + "s");
         }
 
         var echo = received.get();
         if (echo == null) {
-            fail(type, "recv", "null echo");
+            fail("single", "recv", "null echo");
+        }
+        if (!Arrays.equals(probe, echo)) {
+            fail("single", "verify", "echo mismatch");
         }
 
-        // Verify echo matches original
-        if (!java.util.Arrays.equals(probe, echo)) {
-            fail(type, "verify", "echo mismatch");
-        }
-
-        // Verify receipt eventually resolves to DELIVERED
         var delivered = false;
-        var deadline = System.nanoTime() + (int) TimeUnit.SECONDS.toNanos(RECV_TIMEOUT_S);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(RECV_TIMEOUT_S);
         while (System.nanoTime() < deadline) {
             var status = receipt.getStatus();
             if (status == PacketReceiptStatus.DELIVERED) {
                 delivered = true;
-                report(type, "receipt", "DELIVERED rtt=" + receipt.getRtt() + "ms");
+                report("single", "receipt", "DELIVERED rtt=" + receipt.getRtt() + "ms");
                 break;
             }
             Thread.sleep(50);
         }
 
         if (!delivered) {
-            fail(type, "receipt", "not DELIVERED after timeout, status=" + receipt.getStatus());
+            fail("single", "receipt", "not DELIVERED after timeout, status=" + receipt.getStatus());
         }
 
-        report(type, "done", "PASS");
-        System.out.println("[step13-" + type + "] RESULT: PASS");
+        report("single", "done", "PASS");
+        System.out.println("[step13-single] RESULT: PASS");
 
         link.teardown();
         Thread.sleep(200);
+    }
+
+    /**
+     * GROUP destinations are symmetric: both peers must hold the same token
+     * key, and neither can announce. The Python server hands over its public
+     * identity (which is part of the destination hash) and the group key; the
+     * probe is then a directly addressed packet encrypted with that token.
+     */
+    private static void testGroup(byte[] hash, byte[] groupPubKey, byte[] groupKey) throws Exception {
+        report("group", "start", "hash=" + Hex.encodeHexString(hash) + " type=GROUP");
+
+        var groupIdentity = new Identity(false);
+        groupIdentity.loadPublicKey(groupPubKey);
+
+        var destination = new Destination(groupIdentity, Direction.OUT, DestinationType.GROUP, APP_NAME, "group");
+        destination.loadPrivateKey(groupKey);
+        if (!Arrays.equals(destination.getHash(), hash)) {
+            fail("group", "hash", "derived=" + Hex.encodeHexString(destination.getHash()));
+        }
+
+        var echoDestination = new Destination(groupIdentity, Direction.IN, DestinationType.GROUP, APP_NAME, "group-echo");
+        echoDestination.loadPrivateKey(groupKey);
+
+        var received = new AtomicReference<byte[]>();
+        var latch = new CountDownLatch(1);
+        echoDestination.setPacketCallback((data, packet) -> {
+            received.set(data);
+            latch.countDown();
+        });
+
+        var probe = PROBE_TEXT.getBytes();
+        new Packet(destination, probe).send();
+        report("group", "send", "sent " + probe.length + " bytes with the group token");
+
+        if (!latch.await(RECV_TIMEOUT_S, TimeUnit.SECONDS)) {
+            fail("group", "recv", "no echo within " + RECV_TIMEOUT_S + "s");
+        }
+        if (!Arrays.equals(probe, received.get())) {
+            fail("group", "verify", "echo mismatch");
+        }
+
+        report("group", "done", "PASS");
+        System.out.println("[step13-group] RESULT: PASS");
     }
 }

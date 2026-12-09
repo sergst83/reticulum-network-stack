@@ -39,8 +39,69 @@ WORK="$HERE/.work"
 say() { printf '\n=== %s ===\n' "$1"; }
 
 mkdir -p "$WORK"
-rm -rf "$WORK/node1" "$WORK/node2" "$WORK/python_config"
-mkdir -p "$WORK/node1" "$WORK/node2" "$WORK/python_config"
+rm -rf "$WORK/node1" "$WORK/node2" "$WORK/node3" "$WORK/python_config"
+mkdir -p "$WORK/node1" "$WORK/node2" "$WORK/node3" "$WORK/python_config"
+
+# The tests run entirely on loopback. AutoInterface is disabled: two
+# processes on the same host cannot both bind its UDP data port with the
+# options the Java port currently uses, and link-local multicast is not
+# available on every host.
+write_java_config() {
+    local dir="$1" name="$2" kind="$3" port="$4"
+    if [[ "$kind" == "server" ]]; then
+        cat > "$dir/config.yml" <<EOF
+reticulum:
+  enable_transport: false
+  share_instance: false
+  panic_on_interface_error: false
+interfaces:
+  "Default Interface":
+    type: AutoInterface
+    enabled: false
+  "$name":
+    type: TCPServerInterface
+    enabled: true
+    listen_port: $port
+EOF
+    else
+        cat > "$dir/config.yml" <<EOF
+reticulum:
+  enable_transport: false
+  share_instance: false
+  panic_on_interface_error: false
+interfaces:
+  "Default Interface":
+    type: AutoInterface
+    enabled: false
+  "$name":
+    type: TCPClientInterface
+    enabled: true
+    target_host: 127.0.0.1
+    target_port: $port
+EOF
+    fi
+}
+
+write_java_config "$WORK/node1" "Step17 Stamp Server" server 42516
+write_java_config "$WORK/node2" "Step17 Stamp Client" client 42516
+write_java_config "$WORK/node3" "Step17 Multi Server" server 42517
+
+cat > "$WORK/python_config/config" <<'EOF'
+[reticulum]
+  enable_transport = False
+  share_instance = No
+  panic_on_interface_error = No
+
+[logging]
+  loglevel = 4
+
+[interfaces]
+  [[Step17 Java Client]]
+    type = TCPClientInterface
+    interface_enabled = True
+    target_host = 127.0.0.1
+    target_port = 42517
+EOF
 
 say "Checking prerequisites"
 CP_FILE="$WORK/classpath.txt"
@@ -55,7 +116,7 @@ say "17a: Stamp enforcement"
 
 say "Starting Java stamp-enforcement server"
 java -cp "$CP" \
-    examples.Step17StampServer "$WORK/node1" 42516 2>&1 | tee "$WORK/stamp_server.log" &
+    examples.Step17StampServer "$WORK/node1" 42516 > "$WORK/stamp_server.log" 2>&1 &
 STAMP_PID=$!
 
 STAMP_DEST=""
@@ -94,7 +155,7 @@ say "17b: Multiple Reticulum instances (E-05)"
 
 say "Starting second Java instance"
 java -cp "$CP" \
-    examples.Step17MultiInstanceServer "$WORK/node2" 42517 2>&1 | tee "$WORK/multi_server.log" &
+    examples.Step17MultiInstanceServer "$WORK/node3" 42517 > "$WORK/multi_server.log" 2>&1 &
 MULTI_PID=$!
 
 MULTI_DEST=""
@@ -116,16 +177,19 @@ sleep 5
 # Run Python interop test if RNS is available
 PYTHON_RC=0
 if [[ -d "$RNS_SRC/RNS" ]]; then
-    PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
+    PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
     if [[ -n "$PY_VERSION" ]]; then
         echo "  Python RNS: $PY_VERSION"
-        PYTHONPATH="$RNS_SRC" timeout 60 python3 -u -c "
+        PYTHONPATH="$HERE/../compat:$RNS_SRC" timeout 60 python3 -u -c "
 import RNS, sys, time
 
 RNS.loglevel = RNS.LOG_WARNING
 reticulum = RNS.Reticulum(configdir='$WORK/python_config')
 
 dest_hash = bytes.fromhex('$MULTI_DEST')
+for _ in range(40):
+    if RNS.Transport.has_path(dest_hash): break
+    time.sleep(0.5)
 if RNS.Transport.has_path(dest_hash):
     server_identity = RNS.Identity.recall(dest_hash)
     if server_identity:
@@ -133,7 +197,9 @@ if RNS.Transport.has_path(dest_hash):
         packet = RNS.Packet(dest, b'python-to-java-multi')
         receipt = packet.send()
         print('[step17-python] sent packet to Java multi-instance server')
-        time.sleep(5)
+        deadline = time.time() + 15
+        while receipt and receipt.status == RNS.PacketReceipt.SENT and time.time() < deadline:
+            time.sleep(0.5)
         if receipt and receipt.status == RNS.PacketReceipt.DELIVERED:
             print('[step17-python] packet DELIVERED')
         else:
@@ -148,11 +214,15 @@ else:
     fi
 fi
 
-if grep -q "RESULT: PASS" "$WORK/multi_server.log" 2>/dev/null; then
-    echo "  PASS 17b: Multiple instances"
+if grep -q "packet DELIVERED" "$WORK/python_client.log" 2>/dev/null; then
+    echo "  PASS 17b: Multiple instances (Java server received + proved Python packet)"
+    PASS_17B=1
+elif [[ ! -s "$WORK/python_client.log" ]] && grep -q "RESULT: PASS" "$WORK/multi_server.log" 2>/dev/null; then
+    # Python RNS unavailable: fall back to the server-side observation.
+    echo "  PASS 17b: Multiple instances (server-only; Python RNS unavailable)"
     PASS_17B=1
 else
-    echo "  NOTE: Multi-instance test may need adjustment"
+    echo "  FAIL 17b: Multiple instances (Python packet was not DELIVERED)"
     PASS_17B=0
 fi
 

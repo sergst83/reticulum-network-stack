@@ -6,3 +6,12 @@
 # Matched by directory name so it covers any config dir, however named.
 storage/
 interfaces/
+
+# Generated loopback peer configs. Each step writes these from
+# livetest/lib/configs.sh, so they are reproducible and never versioned.
+python_config/
+java_config/
+
+
+# Python cache
+__pycache__/

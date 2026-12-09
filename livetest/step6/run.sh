@@ -44,7 +44,7 @@ rm -rf "$HERE"/*_config/storage
 
 say "Preparing"
 [[ -d "$RNS_SRC/RNS" ]] || { echo "FAIL: no Reticulum checkout at $RNS_SRC"; exit 1; }
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
 echo "Reference RNS: $PY_VERSION"
 echo "Flood: $COUNT announces at $RATE/s (threshold is 3/s), observing ${OBSERVE}s"
 
@@ -74,7 +74,7 @@ run_side() {
         return 1
     fi
 
-    PYTHONPATH="$RNS_SRC" timeout 180 python3 -u "$HERE/flooder.py" \
+    PYTHONPATH="$HERE/../compat:$RNS_SRC" timeout 180 python3 -u "$HERE/flooder.py" \
         "$HERE/$flooder_cfg" "$COUNT" "$RATE" "$SETTLE" "$OBSERVE" > "$flog" 2>&1 &
     local fpid=$!
     PIDS+=("$fpid")
@@ -112,7 +112,7 @@ grep -aE "^\[step6-victim\] t=" "$WORK/java_victim.log" | sed 's/^/  /'
 
 say "Reference victim (Python RNS $PY_VERSION)"
 run_side python flooder_python_config \
-    env PYTHONPATH="$RNS_SRC" timeout 180 python3 -u "$HERE/py_victim.py" "$HERE/victim_python_config" "$OBSERVE"
+    env PYTHONPATH="$HERE/../compat:$RNS_SRC" timeout 180 python3 -u "$HERE/py_victim.py" "$HERE/victim_python_config" "$OBSERVE"
 grep -aE "^\[step6-victim\] t=" "$WORK/python_victim.log" | sed 's/^/  /'
 
 say "Comparison"

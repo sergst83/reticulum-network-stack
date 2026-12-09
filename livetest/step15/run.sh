@@ -10,6 +10,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+source "$HERE/../lib/configs.sh"
 
 RNS_SRC="${RNS_SRC:-$HOME/workspace/reticulum/Reticulum}"
 RNS_CLONED=0
@@ -49,12 +50,13 @@ trap cleanup EXIT
 say() { printf '\n=== %s ===\n' "$1"; }
 
 mkdir -p "$WORK" "$PY_CONFIG" "$JAVA_CONFIG"
+write_step_configs 15 "$PY_CONFIG" "$JAVA_CONFIG"
 rm -f "$PY_LOG" "$JAVA_LOG"
 rm -rf "$PY_CONFIG/storage" "$JAVA_CONFIG/storage"
 
 say "Checking prerequisites"
 ensure_rns_src || exit 0
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
 [[ -z "$PY_VERSION" ]] && { echo "SKIP: no RNS version"; exit 0; }
 echo "Reference RNS: $PY_VERSION"
 
@@ -67,24 +69,62 @@ CP="$(cat "$CP_FILE"):$REPO/target/classes:$REPO/target/test-classes"
 say "Starting Python channel server"
 rm -f "$WORK/server_stdin"; mkfifo "$WORK/server_stdin"; exec 9<> "$WORK/server_stdin"
 
-PYTHONPATH="$RNS_SRC" python3 -u -c "
-import RNS, sys, time, threading
+PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -u -c "
+import RNS, sys, time, threading, queue
+from datetime import datetime
+from RNS.vendor import umsgpack
 
 RNS.loglevel = RNS.LOG_WARNING
 reticulum = RNS.Reticulum(configdir='$PY_CONFIG')
 identity = RNS.Identity()
+
+# Mirrors Examples/Channel.py's StringMessage and the Java
+# io.reticulum.message.StringMessage: MSGTYPE 0x0101, packed as
+# (str payload, timestamp).
+class StringMessage(RNS.MessageBase):
+    MSGTYPE = 0x0101
+    def __init__(self, data=None):
+        self.data = data
+        self.timestamp = datetime.now()
+    def pack(self):
+        return umsgpack.packb((self.data, self.timestamp))
+    def unpack(self, raw):
+        self.data, self.timestamp = umsgpack.unpackb(raw)
 
 dest = RNS.Destination(identity, RNS.Destination.IN, RNS.Destination.SINGLE, 'step15', 'channel')
 
 links = {}
 
 def on_link(link):
-    links[link] = True
-    print('[step15-server] link established, ready', flush=True)
+    channel = link.get_channel()
+    channel.register_message_type(StringMessage)
+    send_q = queue.Queue()
 
-def on_channel_message(message):
-    print('[step15-server] channel message received: %s' % str(message), flush=True)
-    return True
+    # Echo from a dedicated thread so the channel message callback never
+    # blocks (a blocked callback stops consuming inbound packets and drops
+    # them). Wait for window capacity before each send, as the reference
+    # Channel.send() raises when the link is not ready.
+    def sender():
+        while True:
+            data = send_q.get()
+            deadline = time.time() + 15
+            while not channel.is_ready_to_send() and time.time() < deadline:
+                time.sleep(0.005)
+            try:
+                channel.send(StringMessage(data))
+            except Exception as e:
+                print('[step15-server] send error: %s' % str(e), flush=True)
+    threading.Thread(target=sender, daemon=True).start()
+
+    def on_message(message):
+        if isinstance(message, StringMessage):
+            print('[step15-server] channel message received: %s' % str(message.data), flush=True)
+            send_q.put(message.data)
+            return True
+        return False
+    channel.add_message_handler(on_message)
+    links[link] = channel
+    print('[step15-server] link established, ready', flush=True)
 
 dest.set_link_established_callback(on_link)
 

@@ -14,6 +14,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+source "$HERE/../lib/configs.sh"
 
 # ---------------------------------------------------------------------------
 # RNS_SRC: check $HOME first, then clone from GitHub to /tmp if needed.
@@ -91,6 +92,7 @@ trap cleanup EXIT
 say() { printf '\n=== %s ===\n' "$1"; }
 
 mkdir -p "$WORK"
+write_step_configs 11 "$PY_CONFIG" "$JAVA_CONFIG"
 rm -f "$PY_LOG" "$JAVA_LOG"
 rm -rf "$PY_CONFIG/storage" "$JAVA_CONFIG/storage"
 
@@ -99,7 +101,7 @@ say "Checking prerequisites"
 
 ensure_rns_src || exit 0
 
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c \
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c \
     'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
 if [[ -z "$PY_VERSION" ]]; then
     echo "SKIP: could not determine RNS version at $RNS_SRC"
@@ -125,7 +127,7 @@ rm -f "$WORK/server_stdin"
 mkfifo "$WORK/server_stdin"
 exec 9<> "$WORK/server_stdin"
 
-PYTHONPATH="$RNS_SRC" python3 -u -c "
+PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -u -c "
 import RNS
 import sys
 import time

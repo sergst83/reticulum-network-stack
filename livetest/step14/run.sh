@@ -15,6 +15,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+source "$HERE/../lib/configs.sh"
 
 RNS_SRC="${RNS_SRC:-$HOME/workspace/reticulum/Reticulum}"
 RNS_CLONED=0
@@ -54,12 +55,13 @@ trap cleanup EXIT
 say() { printf '\n=== %s ===\n' "$1"; }
 
 mkdir -p "$WORK" "$PY_CONFIG" "$JAVA_CONFIG"
+write_step_configs 14 "$PY_CONFIG" "$JAVA_CONFIG"
 rm -f "$PY_LOG" "$JAVA_LOG"
 rm -rf "$PY_CONFIG/storage" "$JAVA_CONFIG/storage"
 
 say "Checking prerequisites"
 ensure_rns_src || exit 0
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
 [[ -z "$PY_VERSION" ]] && { echo "SKIP: no RNS version"; exit 0; }
 echo "Reference RNS: $PY_VERSION"
 
@@ -72,7 +74,7 @@ CP="$(cat "$CP_FILE"):$REPO/target/classes:$REPO/target/test-classes"
 say "Starting Python link-lifecycle server"
 rm -f "$WORK/server_stdin"; mkfifo "$WORK/server_stdin"; exec 9<> "$WORK/server_stdin"
 
-PYTHONPATH="$RNS_SRC" python3 -u -c "
+PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -u -c "
 import RNS, sys, time, threading
 
 RNS.loglevel = RNS.LOG_WARNING

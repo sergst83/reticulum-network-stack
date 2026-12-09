@@ -1,10 +1,10 @@
 package examples;
 
 import io.reticulum.Reticulum;
-import io.reticulum.Transport;
 import io.reticulum.destination.Destination;
 import io.reticulum.destination.DestinationType;
 import io.reticulum.destination.Direction;
+import io.reticulum.destination.ProofStrategy;
 import io.reticulum.identity.Identity;
 import io.reticulum.packet.Packet;
 import org.apache.commons.codec.binary.Hex;
@@ -35,20 +35,17 @@ public class Step17StampServer {
         var port = Integer.parseInt(args[1]);
 
         var reticulum = new Reticulum(configDir);
-        var transport = Transport.getInstance();
 
         var identity = new Identity();
         var destination = new Destination(identity, Direction.IN, DestinationType.SINGLE, "step17", "stamp");
+        // Prove incoming DATA so the client's receipt reaches DELIVERED.
+        destination.setProofStrategy(ProofStrategy.PROVE_ALL);
 
         var receivedCount = new AtomicInteger(0);
 
         BiConsumer<byte[], Packet> packetHandler = (data, packet) -> {
             int count = receivedCount.incrementAndGet();
             log.info("[step17] received packet #{} size={}", count, data != null ? data.length : 0);
-
-            // Echo back
-            var reply = new Packet(destination, data);
-            reply.send();
         };
         destination.setPacketCallback(packetHandler);
 
@@ -56,13 +53,25 @@ public class Step17StampServer {
         log.info("[step17] destination <{}> listening on port {}",
                 Hex.encodeHexString(destination.getHash()), port);
 
-        // Wait for client to send packets
-        Thread.sleep(30_000);
+        // Re-announce periodically: the client connects after the initial
+        // announce, so a single announce is never seen and no path forms.
+        var announcer = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(3_000);
+                    destination.announce();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Exception e) {
+                    log.debug("[step17] announce failed", e);
+                }
+            }
+        });
+        announcer.setDaemon(true);
+        announcer.start();
 
-        log.info("[step17] server shutting down, received={} packets", receivedCount.get());
-        System.out.println("[step17] RESULT: PASS");
-
-        reticulum.exitHandler();
-        System.exit(0);
+        // Stay up until the harness tears this process down.
+        Thread.sleep(Long.MAX_VALUE);
     }
 }

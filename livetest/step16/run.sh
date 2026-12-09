@@ -15,6 +15,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+source "$HERE/../lib/configs.sh"
 
 RNS_SRC="${RNS_SRC:-$HOME/workspace/reticulum/Reticulum}"
 RNS_CLONED=0
@@ -54,12 +55,13 @@ trap cleanup EXIT
 say() { printf '\n=== %s ===\n' "$1"; }
 
 mkdir -p "$WORK" "$PY_CONFIG" "$JAVA_CONFIG"
+write_step_configs 16 "$PY_CONFIG" "$JAVA_CONFIG"
 rm -f "$PY_LOG" "$JAVA_LOG"
 rm -rf "$PY_CONFIG/storage" "$JAVA_CONFIG/storage"
 
 say "Checking prerequisites"
 ensure_rns_src || exit 0
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
 [[ -z "$PY_VERSION" ]] && { echo "SKIP: no RNS version"; exit 0; }
 echo "Reference RNS: $PY_VERSION"
 
@@ -87,7 +89,7 @@ echo "Original SHA-256: $ORIGINAL_SHA256"
 say "Starting Python resource server"
 rm -f "$WORK/server_stdin"; mkfifo "$WORK/server_stdin"; exec 9<> "$WORK/server_stdin"
 
-PYTHONPATH="$RNS_SRC" python3 -u -c "
+PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -u -c "
 import RNS, sys, time, threading, hashlib, os
 
 RNS.loglevel = RNS.LOG_WARNING
@@ -113,7 +115,14 @@ def on_icl(packet):
     cancel_received[0] = True
     print('[step16-server] RESOURCE_ICL received, cancel acknowledged', flush=True)
 
-dest.set_resource_callback(on_resource)
+# RNS has never exposed a resource callback on the destination: inbound
+# resources are negotiated per link. Accept every resource on each link the
+# client opens and use the same completion handler (RNS Examples/Resource.py).
+def on_link(link):
+    link.set_resource_strategy(RNS.Link.ACCEPT_ALL)
+    link.set_resource_concluded_callback(on_resource)
+
+dest.set_link_established_callback(on_link)
 
 print('[step16-server] destination: ' + dest.hexhash, flush=True)
 

@@ -5,6 +5,7 @@ import io.reticulum.Transport;
 import io.reticulum.destination.Destination;
 import io.reticulum.destination.DestinationType;
 import io.reticulum.destination.Direction;
+import io.reticulum.destination.ProofStrategy;
 import io.reticulum.packet.Packet;
 import org.apache.commons.codec.binary.Hex;
 import org.slf4j.Logger;
@@ -43,6 +44,8 @@ public class Step17MultiInstanceServer {
 
         var identity = new Identity();
         var destination = new Destination(identity, Direction.IN, DestinationType.SINGLE, "step17", "multi");
+        // Prove incoming DATA so the Python client's receipt reaches DELIVERED.
+        destination.setProofStrategy(ProofStrategy.PROVE_ALL);
 
         var received = new AtomicInteger(0);
         var receivedLatch = new CountDownLatch(1);
@@ -51,16 +54,30 @@ public class Step17MultiInstanceServer {
             int count = received.incrementAndGet();
             log.info("[step17] received packet #{} from Python client", count);
             receivedLatch.countDown();
-
-            // Echo back
-            var reply = new Packet(destination, data);
-            reply.send();
         };
         destination.setPacketCallback(packetHandler);
 
         destination.announce();
         log.info("[step17] multi-instance destination <{}> listening on port {}",
                 Hex.encodeHexString(destination.getHash()), port);
+
+        // Re-announce periodically: the Python client connects after the
+        // initial announce, so a single announce would never be seen.
+        var announcer = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(2_000);
+                    destination.announce();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Exception e) {
+                    log.debug("[step17] announce failed", e);
+                }
+            }
+        });
+        announcer.setDaemon(true);
+        announcer.start();
 
         // Wait for Python client to connect
         if (!receivedLatch.await(30, TimeUnit.SECONDS)) {
