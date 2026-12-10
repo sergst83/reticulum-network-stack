@@ -4,6 +4,7 @@ import io.reticulum.Reticulum;
 import io.reticulum.Transport;
 import io.reticulum.channel.Channel;
 import io.reticulum.channel.LinkChannelOutlet;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.cryptography.Token;
 import io.reticulum.destination.AbstractDestination;
 import io.reticulum.destination.Destination;
@@ -11,6 +12,7 @@ import io.reticulum.destination.DestinationType;
 import io.reticulum.destination.Request;
 import io.reticulum.destination.Response;
 import io.reticulum.identity.Identity;
+import io.reticulum.identity.IdentityKnownDestination;
 import io.reticulum.interfaces.ConnectionInterface;
 import io.reticulum.packet.Packet;
 import io.reticulum.packet.PacketContextType;
@@ -78,6 +80,9 @@ import static io.reticulum.constant.IdentityConstant.TOKEN_OVERHEAD;
 import static io.reticulum.constant.ReticulumConstant.HEADER_MINSIZE;
 import static io.reticulum.constant.ReticulumConstant.IFAC_MIN_SIZE;
 import static io.reticulum.constant.ReticulumConstant.MTU;
+import static io.reticulum.constant.TransportConstant.ALWAYS_STAMP_LRS;
+import static io.reticulum.constant.TransportConstant.LR_COST;
+import static io.reticulum.constant.TransportConstant.STAMP_LRS;
 import static io.reticulum.constant.ResourceConstant.HASHMAP_IS_EXHAUSTED;
 import static io.reticulum.constant.ResourceConstant.MAPHASH_LEN;
 import static io.reticulum.constant.ResourceConstant.RESPONSE_MAX_GRACE_TIME;
@@ -229,22 +234,46 @@ public class Link extends AbstractDestination {
         }
         if (isNull(this.destination)) {
             this.initiator = false;
-            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
             this.sigPrv = owner.getIdentity().getSigPrv();
+            this.sigPub = sigPrv.generatePublicKey();
+            this.sigPubBytes = sigPub.getEncoded();
+            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
         } else {
             this.initiator = true;
             this.expectedHops = Transport.getInstance().hopsTo(destination.getHash());
             this.establishmentTimeout = Transport.getInstance().firstHopTimeout(destination.getHash())
                     + ESTABLISHMENT_TIMEOUT_PER_HOP * Math.max(1, Transport.getInstance().hopsTo(destination.getHash()));
-            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
+
+            // A fresh signing key is generated per link request. When link request
+            // stamping applies, the X25519 public key is generated such that it
+            // satisfies the announced link cost over the material
+            // destination_hash || sig_pub_bytes (RNS/Link.py:320-387).
             this.sigPrv = new Ed25519PrivateKeyParameters(new SecureRandom());
+            this.sigPub = sigPrv.generatePublicKey();
+            this.sigPubBytes = sigPub.getEncoded();
+
+            var recalledCost = IdentityKnownDestination.recallLinkCost(destination.getHash());
+            double linkCost = nonNull(recalledCost)
+                    ? recalledCost
+                    : (ALWAYS_STAMP_LRS ? LR_COST : 0.0);
+
+            if (STAMP_LRS && linkCost > 0) {
+                var stampMaterial = concatArrays(destination.getHash(), sigPubBytes);
+                var stampedKey = Stamp.generateStampedKey(stampMaterial, linkCost);
+                if (isNull(stampedKey)) {
+                    throw new IllegalStateException("Could not generate link request stamp for "
+                            + Hex.encodeHexString(destination.getHash()));
+                }
+                this.prv = new X25519PrivateKeyParameters(stampedKey.privateBytes, 0);
+                log.debug("Generated stamped link request key with value {} for {}",
+                        stampedKey.value, Hex.encodeHexString(destination.getHash()));
+            } else {
+                this.prv = new X25519PrivateKeyParameters(new SecureRandom());
+            }
         }
 
         this.pub = prv.generatePublicKey();
         this.pubBytes = pub.getEncoded();
-
-        this.sigPub = sigPrv.generatePublicKey();
-        this.sigPubBytes = sigPub.getEncoded();
 
         if (isNull(peerPubBytes)) {
             this.peerPub = null;

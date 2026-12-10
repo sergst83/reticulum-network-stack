@@ -2,6 +2,7 @@ package io.reticulum;
 
 import io.reticulum.constant.ReticulumConstant;
 import io.reticulum.constant.TransportConstant;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.destination.Destination;
 import io.reticulum.identity.Identity;
 import io.reticulum.interfaces.ConnectionInterface;
@@ -73,10 +74,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
+import static io.reticulum.constant.IdentityConstant.EXTPAYLOADMARKER;
 import static io.reticulum.constant.IdentityConstant.HASHLENGTH;
 import static io.reticulum.constant.IdentityConstant.KEYSIZE;
 import static io.reticulum.constant.IdentityConstant.NAME_HASH_LENGTH;
 import static io.reticulum.constant.IdentityConstant.SIGLENGTH;
+import static io.reticulum.constant.IdentityConstant.STAMPLENGTH;
 import static io.reticulum.constant.LinkConstant.ECPUBSIZE;
 import static io.reticulum.constant.LinkConstant.ESTABLISHMENT_TIMEOUT_PER_HOP;
 import static io.reticulum.constant.LinkConstant.LINK_MTU_SIZE;
@@ -114,6 +117,11 @@ import static io.reticulum.constant.TransportConstant.PATH_REQUEST_GRACE;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_MI;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_RG;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_TIMEOUT;
+import static io.reticulum.constant.TransportConstant.PR_COST;
+import static io.reticulum.constant.TransportConstant.PR_VALUE;
+import static io.reticulum.constant.TransportConstant.STAMP_PRS;
+import static io.reticulum.constant.TransportConstant.STAMPS_ENABLED;
+import static io.reticulum.constant.TransportConstant.STAMPS_ENFORCED;
 import static io.reticulum.constant.TransportConstant.MAX_RANDOM_BLOBS;
 import static io.reticulum.constant.TransportConstant.RECEIPTS_CHECK_INTERVAL;
 import static io.reticulum.constant.TransportConstant.REVERSE_TIMEOUT;
@@ -3033,33 +3041,59 @@ public final class Transport implements ExitHandler {
                 packet.getReceivingInterface().receivedPathRequest();
             }
 
-            // If there is at least bytes enough for a destination
-            // hash in the packet, we assume those bytes are the
-            // destination being requested.
-            if (getLength(data) >= TRUNCATED_HASHLENGTH / 8) {
-                var destinationHash = subarray(data, 0, TRUNCATED_HASHLENGTH / 8);
-                // If there is also enough bytes for a transport
-                // instance ID and at least one tag byte, we
-                // assume the next bytes to be the trasport ID
-                // of the requesting transport instance.
-                var requestTransportInstance = getLength(data) > (TRUNCATED_HASHLENGTH / 8 * 2)
-                        ? subarray(data, TRUNCATED_HASHLENGTH / 8, TRUNCATED_HASHLENGTH / 8 * 2)
-                        : null;
-                byte[] tagBytes = null;
-                if (getLength(data) > (TRUNCATED_HASHLENGTH / 8 * 2)) {
-                    tagBytes = subarray(data, TRUNCATED_HASHLENGTH / 8 * 2, data.length);
-                } else if (getLength(data) > (TRUNCATED_HASHLENGTH / 8)) {
-                    tagBytes = subarray(data, TRUNCATED_HASHLENGTH / 8, data.length);
+            final int dl = TRUNCATED_HASHLENGTH / 8;
+            final int prLength = 3 * dl;                                  // dst | tid | tag
+            final int prStampedLength = prLength + 2 + STAMPLENGTH;       // + ext header + stamp
+
+            // The reference rejects anything larger than the stamped layout before
+            // parsing (RNS/Transport.py:2174), instead of truncating it.
+            if (getLength(data) > prStampedLength) {
+                if (nonNull(packet.getReceivingInterface())) {
+                    packet.getReceivingInterface().protocolViolation(
+                            "Excessive path request size of " + getLength(data) + " bytes");
+                }
+                return;
+            }
+
+            if (getLength(data) >= dl) {
+                var destinationHash = subarray(data, 0, dl);
+
+                byte[] requestTransportInstance;
+                byte[] tagBytes;
+                byte[] extPayload = null;
+
+                if (getLength(data) == prStampedLength) {
+                    // Stamped RNS 1.6.0+ format: dst_hash | tid | tag | ext_payload
+                    requestTransportInstance = subarray(data, dl, dl * 2);
+                    tagBytes = subarray(data, dl * 2, dl * 3);
+                    extPayload = subarray(data, dl * 3, data.length);
+                } else {
+                    // Legacy formats (pre-1.6.0). These carry no stamp.
+                    requestTransportInstance = getLength(data) > dl * 2
+                            ? subarray(data, dl, dl * 2)
+                            : null;
+                    if (getLength(data) > dl * 2) {
+                        tagBytes = subarray(data, dl * 2, data.length);
+                        if (tagBytes.length > dl) {
+                            tagBytes = subarray(tagBytes, 0, dl);
+                            if (nonNull(packet.getReceivingInterface())) {
+                                packet.getReceivingInterface().protocolViolation("Excessive path request tag size");
+                            }
+                        }
+                    } else if (getLength(data) > dl) {
+                        tagBytes = subarray(data, dl, data.length);
+                    } else {
+                        tagBytes = null;
+                    }
                 }
 
                 if (nonNull(tagBytes)) {
-                    if (tagBytes.length > (TRUNCATED_HASHLENGTH / 8)) {
-                        tagBytes = subarray(tagBytes, 0, TRUNCATED_HASHLENGTH / 8);
-                        // Truncating is enough to carry on with, but an oversized tag
-                        // is still a malformed request and the reference counts it
-                        // (RNS/Transport.py:1845).
-                        if (nonNull(packet.getReceivingInterface())) {
-                            packet.getReceivingInterface().protocolViolation("Excessive path request tag size");
+                    if (STAMPS_ENABLED) {
+                        boolean stampOk = nonNull(extPayload) && validatePrStamp(extPayload, destinationHash, tagBytes);
+                        if (!stampOk && STAMPS_ENFORCED) {
+                            log.debug("Dropping path request for {} with missing or invalid stamp",
+                                    encodeHexString(destinationHash));
+                            return;
                         }
                     }
 
@@ -3091,6 +3125,24 @@ public final class Transport implements ExitHandler {
         } catch (Exception e) {
             log.error("Error while handling path request.", e);
         }
+    }
+
+    /**
+     * Validates a path request ext payload. The stamp is bound to
+     * {@code destination_hash || tag} and must meet the default path request
+     * cost (RNS/Transport.py:4224-4230).
+     */
+    private boolean validatePrStamp(byte[] extPayload, byte[] destinationHash, byte[] tag) {
+        if (isNull(extPayload) || extPayload.length < 2 + STAMPLENGTH) {
+            return false;
+        }
+        if ((extPayload[0] & 0xFF) != EXTPAYLOADMARKER) {
+            return false;
+        }
+        byte[] stamp = subarray(extPayload, 2, 2 + STAMPLENGTH);
+        var material = concatArrays(destinationHash, tag);
+        var workblock = Stamp.stampWorkblock(material, 0);
+        return Stamp.stampValid(stamp, PR_COST, workblock);
     }
 
     private void pathRequest(
@@ -3403,10 +3455,32 @@ public final class Transport implements ExitHandler {
             return;
         }
 
+        // Reference truncates any supplied tag to one truncated-hash length
+        // (RNS/Transport.py request_path). A 32-byte tag would otherwise make
+        // the packet indistinguishable from the stamped 64-byte layout.
         var requestTag = Objects.requireNonNullElseGet(tag, IdentityUtils::getRandomHash);
-        var pathRequestData = owner.isTransportEnabled()
-                ? concatArrays(destinationHash, identity.getHash(), requestTag)
-                : concatArrays(destinationHash, requestTag);
+        if (requestTag.length > TRUNCATED_HASHLENGTH / 8) {
+            requestTag = subarray(requestTag, 0, TRUNCATED_HASHLENGTH / 8);
+        }
+        // From RNS 1.6.0 path requests always carry the requesting transport ID.
+        var pathRequestData = concatArrays(destinationHash, identity.getHash(), requestTag);
+
+        // Append a stamped ext payload when path request stamping is enabled
+        // (RNS/Transport.py:3915-3935). The stamp is bound to dst_hash || tag.
+        if (STAMP_PRS) {
+            var stampMaterial = concatArrays(destinationHash, requestTag);
+            var stampResult = Stamp.generateStamp(stampMaterial, PR_VALUE, 0, STAMPLENGTH);
+            if (isNull(stampResult.stamp)) {
+                log.warn("Could not generate path request stamp for {}, path request emission cancelled",
+                        encodeHexString(destinationHash));
+                return;
+            }
+            pathRequestData = concatArrays(
+                    pathRequestData,
+                    new byte[]{(byte) EXTPAYLOADMARKER, 0x00},
+                    stampResult.stamp
+            );
+        }
 
         var pathRequestDst = new Destination(null, OUT, PLAIN, APP_NAME, "path", "request");
         var packet = new Packet(pathRequestDst, pathRequestData, DATA, BROADCAST, HEADER_1, onInterface);

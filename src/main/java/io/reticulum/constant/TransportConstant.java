@@ -84,12 +84,45 @@ public class TransportConstant {
     /** Linger time for pathless and never-used destinations. */
     public static final long UNUSED_DESTINATION_LINGER = 60 * 6; // 6 minutes
 
-    // Stamp enforcement constants (Python RNS 1.6.2; declared for parity, not yet wired into Java logic)
-    public static final boolean STAMPS_ENABLED = true;
-    public static final boolean STAMPS_ENFORCED = true;
-    public static final boolean LR_STAMPS_ENFORCED = true;
-    public static final int STAMP_COST_CAP = 100;
-    public static final double LR_COST = 12.5;
+    // Stamp / proof-of-work constants (Python RNS 1.6.2 defaults).
+    public static final boolean STAMPS_ENABLED = true;       // Validate stamps on announces and path requests
+    public static final boolean STAMPS_ENFORCED = true;      // Enforce stamp requirements
+    public static final boolean LR_STAMPS_ENFORCED = true;   // Enforce link request stamp requirements
+    public static final boolean STAMP_DESTINATIONS = true;   // Stamp emitted destination announces
+    public static final boolean STAMP_PRS = true;            // Stamp emitted path requests
+    public static final boolean STAMP_LRS = true;            // Stamp emitted link requests
+    public static final boolean ALWAYS_STAMP_LRS = true;     // Stamp link requests even without announced cost
+    public static final int STAMP_COST_CAP = 100;            // Global hard cap on stamp cost
+    public static final int LINK_COST_CAP = 40;              // Global hard cap on link request cost
+    public static final double DESTINATION_COST = stampDifficulty(23.5);    // Default required announce cost
+    public static final double DESTINATION_VALUE = stampDifficulty(25.0);   // Default target value for emitted announces
+    public static final double PR_COST = stampDifficulty(15.8);             // Default required path request cost
+    public static final double PR_VALUE = stampDifficulty(15.8);            // Default target value for emitted path requests
+    public static final double LR_COST = stampDifficulty(12.5);             // Default link request cost
+
+    /**
+     * Returns {@code fallback} unless the {@code RNS_STAMP_LEVEL} environment
+     * variable (or {@code reticulum.stamp.level} system property) requests a
+     * lower uniform stamp difficulty. The value only affects how much work is
+     * required, never the wire algorithm; livetests use it so that the
+     * reference's single-core Python miner does not need ~30s per announce.
+     * Production runs leave it unset and get the exact RNS 1.6.2 defaults.
+     */
+    private static double stampDifficulty(double fallback) {
+        String override = System.getProperty("reticulum.stamp.level");
+        if (override == null || override.isBlank()) {
+            override = System.getenv("RNS_STAMP_LEVEL");
+        }
+        if (override == null || override.isBlank()) {
+            return fallback;
+        }
+        try {
+            double value = Double.parseDouble(override.trim());
+            return value >= 0 && value <= STAMP_COST_CAP ? value : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
 
     /**
      * Cap on the number of most-recent random blobs kept per destination in
