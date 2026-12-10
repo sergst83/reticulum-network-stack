@@ -85,7 +85,7 @@ echo "Reference destination: $DEST_A"
 ( while true; do echo >&9; sleep 3; done ) & PIDS+=($!)
 sleep 4
 
-timeout 180 java -cp "$CP" examples.Step4RequestClient "$JAVA_CONFIG" "$DEST_A" \
+timeout "${LIVETEST_JAVA_TIMEOUT:-180}" java -cp "$CP" examples.Step4RequestClient "$JAVA_CONFIG" "$DEST_A" \
     > "$WORK/java_client.log" 2>&1
 RC_A=$?
 grep -aE "^\[step4a\]" "$WORK/java_client.log" | sed 's/^/  /'

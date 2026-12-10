@@ -76,7 +76,7 @@ run_case() {
     echo "  responder destination: $dest"
     sleep 4
 
-    timeout 180 java -cp "$CP" examples.Step5FramingClient "$HERE/$client_cfg" "$dest" "$expected" \
+    timeout "${LIVETEST_JAVA_TIMEOUT:-180}" java -cp "$CP" examples.Step5FramingClient "$HERE/$client_cfg" "$dest" "$expected" \
         > "$clog" 2>&1
     local rc=$?
     grep -aE "^\[step5\]" "$clog" | sed 's/^/  /'

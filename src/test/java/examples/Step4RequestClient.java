@@ -30,7 +30,7 @@ import static io.reticulum.identity.IdentityKnownDestination.recall;
 public class Step4RequestClient {
 
     private static final String APP_NAME = "example_utilities";
-    private static final long PATH_TIMEOUT_MS = 30_000;
+    private static final long PATH_TIMEOUT_MS = LiveTestTimeout.pathTimeoutMs();
     private static final long LINK_TIMEOUT_S = 30;
     private static final long RESPONSE_TIMEOUT_S = 60;
 

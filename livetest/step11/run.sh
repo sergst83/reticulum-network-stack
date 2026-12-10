@@ -136,10 +136,13 @@ RNS.loglevel = RNS.LOG_WARNING
 
 reticulum = RNS.Reticulum(configdir='$PY_CONFIG')
 
-# Explicitly disable stamping (config parsing doesn't handle False properly)
-RNS.Transport.STAMP_DESTINATIONS = False
-# Disable stamp enforcement on incoming link requests (Java client may not stamp)
-RNS.Transport.LR_STAMPS_ENFORCED = False
+# Only disable stamps when the compat shim is active. When the Java side is
+# verified against stock 1.6.x enforcement (RNS_STAMP_COMPAT=0), leave the
+# reference defaults alone so both peers exercise the real stamp machinery.
+import os
+if os.environ.get('RNS_STAMP_COMPAT', '1') != '0':
+    RNS.Transport.STAMP_DESTINATIONS = False
+    RNS.Transport.LR_STAMPS_ENFORCED = False
 
 # Define StringMessage class (must match Java StringMessage)
 class StringMessage(RNS.MessageBase):

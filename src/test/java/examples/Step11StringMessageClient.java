@@ -38,7 +38,7 @@ public class Step11StringMessageClient {
     private static final String CHANNEL_NAME = "stringexample";
     private static final String PROBE_TEXT = "interop string message probe";
 
-    private static final long PATH_TIMEOUT_MS = 30_000;
+    private static final long PATH_TIMEOUT_MS = LiveTestTimeout.pathTimeoutMs();
     private static final long LINK_TIMEOUT_S = 30;
     private static final long REPLY_TIMEOUT_S = 30;
 

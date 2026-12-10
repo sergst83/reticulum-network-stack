@@ -42,7 +42,7 @@ public class Step13EncryptionClient {
     private static final String APP_NAME = "step13";
     private static final String PROBE_TEXT = "encryption-type-probe";
 
-    private static final long PATH_TIMEOUT_MS = 30_000;
+    private static final long PATH_TIMEOUT_MS = LiveTestTimeout.pathTimeoutMs();
     private static final long LINK_TIMEOUT_S = 30;
     private static final long RECV_TIMEOUT_S = 30;
 

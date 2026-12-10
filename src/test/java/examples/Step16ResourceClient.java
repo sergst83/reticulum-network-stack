@@ -31,7 +31,7 @@ import static io.reticulum.identity.IdentityKnownDestination.recall;
  */
 public class Step16ResourceClient {
 
-    private static final long PATH_TIMEOUT_MS = 30_000;
+    private static final long PATH_TIMEOUT_MS = LiveTestTimeout.pathTimeoutMs();
     private static final long LINK_TIMEOUT_S = 30;
     private static final long TRANSFER_TIMEOUT_S = 120;
 

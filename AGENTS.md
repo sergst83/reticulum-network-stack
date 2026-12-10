@@ -41,6 +41,23 @@ Protocol constants and timing formulas are pinned to the Python reference by par
 cd livetest/step12 && ./run.sh
 ```
 
+**Stamps (RNS 1.6.2).** Stock 1.6.2 enforces proof-of-work stamps on announces,
+path requests and link requests. `livetest/compat/sitecustomize.py` is on the
+`PYTHONPATH` of every step and has two knobs:
+
+- `RNS_STAMP_COMPAT=0` leaves the reference's enforcement exactly as shipped.
+  This is the mode the Java port is verified against; the shim is otherwise on
+  by default so older steps can still measure the rest of the wire protocol.
+- `RNS_STAMP_LEVEL=<n>` keeps enforcement on but lowers every stamp difficulty
+  to `n` on the reference. Java reads the same variable
+  (`TransportConstant.stampDifficulty`), so both peers agree.
+
+At the stock difficulty the Python reference mines announce stamps on a single
+core (~0.5 Mhash/s), so its first announce can take 1–3 minutes. The Java
+livetest clients extend the path timeout automatically at stock difficulty and
+honor `RNS_PATH_TIMEOUT_MS`; shell wrappers around path-waiting clients honor
+`LIVETEST_JAVA_TIMEOUT`.
+
 **Coverage matrix:**
 
 | Step | Spec | What it tests |

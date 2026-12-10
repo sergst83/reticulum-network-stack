@@ -6,30 +6,27 @@ RNS 1.6.x turns proof-of-work stamps on by default:
                      STAMP_DESTINATIONS / STAMP_PRS / STAMP_LRS are all True,
                      DESTINATION_VALUE = 25.0, LR_COST = 12.5
 
-With those defaults a reference peer
+There are two independent knobs this shim understands:
 
-  * drops every announce that does not carry a valid stamp
-    (RNS/Identity.py validate_announce -> "no_stamp" / "invalid_stamp"),
-  * rejects every link request whose X25519 key is not itself a stamped key
-    (RNS/Link.py validate_request -> "Insufficient link request stamp value"),
-  * spends tens of seconds of CPU mining a stamp for its own announces
-    (RNS/Destination.py announce -> Transport.enqueue_stamped_announce).
+  RNS_STAMP_COMPAT  (default "1")
+      "0" leaves the reference's 1.6.x stamp enforcement exactly as shipped,
+      which is what the Java port is verified against. Any other value turns
+      the stamp machinery off on the *reference* side so the pre-stamp livetest
+      steps can still measure the rest of the wire protocol.
 
-The Java port does not implement 1.6.x stamps yet, so the livetest steps --
-which were written against RNS 1.5.2 -- cannot pass against a stock 1.6.x
-reference. This shim turns the stamp machinery off on the *reference* side so
-the steps keep measuring the rest of the wire protocol.
-
-Activation:
-  * on by default (RNS_STAMP_COMPAT unset or != "0")
-  * set RNS_STAMP_COMPAT=0 to keep 1.6.x defaults (required once the Java side
-    implements stamps, or to reproduce a stamp-related failure)
+  RNS_STAMP_LEVEL  (default unset)
+      A uniform stamp difficulty (cost/value) applied to the reference. Java
+      reads the same variable (TransportConstant.stampDifficulty) so both peers
+      agree. This keeps enforcement ON while making the reference's single-core
+      Python miner fast enough for CI; production runs leave it unset and get
+      the exact RNS 1.6.2 defaults (announce 23.5/25.0, PR 15.8, LR 12.5).
 """
 
 import os
 import sys
 
-_ENV = "RNS_STAMP_COMPAT"
+_COMPAT_ENV = "RNS_STAMP_COMPAT"
+_LEVEL_ENV = "RNS_STAMP_LEVEL"
 _DISABLED = (
     "STAMPS_ENABLED",
     "STAMPS_ENFORCED",
@@ -53,17 +50,40 @@ def _apply():
     if (major, minor) < (1, 6):
         return
 
-    for name in _DISABLED:
-        setattr(RNS.Transport, name, False)
+    # Keep enforcement, but lower the uniform difficulty when requested.
+    level = os.environ.get(_LEVEL_ENV, "").strip()
+    if level:
+        try:
+            value = float(level)
+        except ValueError:
+            value = None
+        if value is not None and 0 <= value <= RNS.Transport.STAMP_COST_CAP:
+            for name in (
+                "DESTINATION_COST",
+                "DESTINATION_VALUE",
+                "PR_COST",
+                "PR_VALUE",
+                "LR_COST",
+            ):
+                setattr(RNS.Transport, name, value)
+            print(
+                f"[compat] RNS {version}: stamp difficulty lowered to {value} "
+                f"({_LEVEL_ENV}) with enforcement left on.",
+                file=sys.stderr,
+            )
 
-    print(
-        f"[compat] RNS {version}: stamp enforcement disabled for this run "
-        f"({_ENV}=0 keeps reference defaults). The Java port has no 1.6.x stamps.",
-        file=sys.stderr,
-    )
+    if os.environ.get(_COMPAT_ENV, "1") != "0":
+        for name in _DISABLED:
+            setattr(RNS.Transport, name, False)
+
+        print(
+            f"[compat] RNS {version}: stamp enforcement disabled for this run "
+            f"({_COMPAT_ENV}=0 keeps reference defaults).",
+            file=sys.stderr,
+        )
 
 
-if os.environ.get(_ENV, "1") != "0":
+if True:
     try:
         _apply()
     except Exception as exc:  # never break the reference process

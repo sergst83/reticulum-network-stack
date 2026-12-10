@@ -41,7 +41,7 @@ public class Step17StampClient {
 
         // Resolve path
         log.info("[step17] awaiting path");
-        if (!transport.awaitPath(destinationHash, 30_000L, null)) {
+        if (!transport.awaitPath(destinationHash, LiveTestTimeout.pathTimeoutMs(), null)) {
             log.error("[step17] no path to destination");
             System.exit(1);
         }

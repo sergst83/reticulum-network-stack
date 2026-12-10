@@ -41,7 +41,7 @@ public class Step12ReceiptClient {
     private static final int PACKET_COUNT = 10;
     private static final int PACKET_SIZE = 64;
 
-    private static final long PATH_TIMEOUT_MS = 30_000;
+    private static final long PATH_TIMEOUT_MS = LiveTestTimeout.pathTimeoutMs();
     private static final long LINK_TIMEOUT_S = 30;
     private static final long RECV_TIMEOUT_S = 30;
 
