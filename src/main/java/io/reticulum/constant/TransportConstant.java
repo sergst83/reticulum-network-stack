@@ -85,13 +85,22 @@ public class TransportConstant {
     public static final long UNUSED_DESTINATION_LINGER = 60 * 6; // 6 minutes
 
     // Stamp / proof-of-work constants (Python RNS 1.6.2 defaults).
-    public static final boolean STAMPS_ENABLED = true;       // Validate stamps on announces and path requests
-    public static final boolean STAMPS_ENFORCED = true;      // Enforce stamp requirements
-    public static final boolean LR_STAMPS_ENFORCED = true;   // Enforce link request stamp requirements
-    public static final boolean STAMP_DESTINATIONS = true;   // Stamp emitted destination announces
-    public static final boolean STAMP_PRS = true;            // Stamp emitted path requests
-    public static final boolean STAMP_LRS = true;            // Stamp emitted link requests
-    public static final boolean ALWAYS_STAMP_LRS = true;     // Stamp link requests even without announced cost
+    /**
+     * Legacy-mode escape hatch for the livetest harness. When
+     * {@code RNS_STAMP_COMPAT} (or {@code reticulum.stamp.compat}) is set to
+     * anything other than {@code "0"}, the whole stamp machinery is switched
+     * off, exactly like the reference-side livetest shim does, so the pre-1.6
+     * wire behaviour can still be exercised. Unset means stock 1.6.2
+     * behaviour, and production runs never set it.
+     */
+    public static final boolean STAMP_COMPAT = isStampCompatMode();
+    public static final boolean STAMPS_ENABLED = !STAMP_COMPAT;       // Validate stamps on announces and path requests
+    public static final boolean STAMPS_ENFORCED = !STAMP_COMPAT;      // Enforce stamp requirements
+    public static final boolean LR_STAMPS_ENFORCED = !STAMP_COMPAT;   // Enforce link request stamp requirements
+    public static final boolean STAMP_DESTINATIONS = !STAMP_COMPAT;   // Stamp emitted destination announces
+    public static final boolean STAMP_PRS = !STAMP_COMPAT;            // Stamp emitted path requests
+    public static final boolean STAMP_LRS = !STAMP_COMPAT;            // Stamp emitted link requests
+    public static final boolean ALWAYS_STAMP_LRS = !STAMP_COMPAT;     // Stamp link requests even without announced cost
     public static final int STAMP_COST_CAP = 100;            // Global hard cap on stamp cost
     public static final int LINK_COST_CAP = 40;              // Global hard cap on link request cost
     public static final double DESTINATION_COST = stampDifficulty(23.5);    // Default required announce cost
@@ -122,6 +131,15 @@ public class TransportConstant {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    private static boolean isStampCompatMode() {
+        String override = System.getProperty("reticulum.stamp.compat");
+        if (override == null || override.isBlank()) {
+            override = System.getenv("RNS_STAMP_COMPAT");
+        }
+
+        return override != null && !override.isBlank() && !"0".equals(override.trim());
     }
 
     /**

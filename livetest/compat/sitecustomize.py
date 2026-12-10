@@ -6,13 +6,13 @@ RNS 1.6.x turns proof-of-work stamps on by default:
                      STAMP_DESTINATIONS / STAMP_PRS / STAMP_LRS are all True,
                      DESTINATION_VALUE = 25.0, LR_COST = 12.5
 
-There are two independent knobs this shim understands:
+By default this shim changes nothing: a bare ``livetest/stepN/run.sh`` checks
+the Java port against the reference exactly as shipped. There are two knobs:
 
-  RNS_STAMP_COMPAT  (default "1")
-      "0" leaves the reference's 1.6.x stamp enforcement exactly as shipped,
-      which is what the Java port is verified against. Any other value turns
-      the stamp machinery off on the *reference* side so the pre-stamp livetest
-      steps can still measure the rest of the wire protocol.
+  RNS_STAMP_COMPAT  (default "0")
+      Anything other than "0" disables the stamp machinery on the reference so
+      the pre-1.6 wire behaviour can still be exercised. Java honours the same
+      variable (TransportConstant.STAMP_COMPAT), so both peers stay in sync.
 
   RNS_STAMP_LEVEL  (default unset)
       A uniform stamp difficulty (cost/value) applied to the reference. Java
@@ -36,6 +36,18 @@ _DISABLED = (
     "STAMP_LRS",
     "ALWAYS_STAMP_LRS",
 )
+
+# The reference cancels link- and path-request stamp generation after 15s
+# (Transport.LINK_STAMP_TIMEOUT / PR_STAMP_TIMEOUT). Mining a link request
+# means generating an X25519 key pair per candidate; without the ``cryptography``
+# backend RNS falls back to its pure-Python X25519 (~1.4ms per candidate), so at
+# the stock cost of 12.5 the expected 5.8k candidates need ~7s and a normal tail
+# crosses 15s. The generation job is then cancelled and the link fails, even
+# though the stamp would have been perfectly valid. These are local watchdogs,
+# not protocol rules, so give the reference's own miner room to finish at stock
+# difficulty. (The Java miner is orders of magnitude faster and needs no
+# adjustment.)
+_STOCK_WATCHDOG_S = 120
 
 
 def _apply():
@@ -72,15 +84,20 @@ def _apply():
                 file=sys.stderr,
             )
 
-    if os.environ.get(_COMPAT_ENV, "1") != "0":
+    if os.environ.get(_COMPAT_ENV, "0") != "0":
         for name in _DISABLED:
             setattr(RNS.Transport, name, False)
 
         print(
             f"[compat] RNS {version}: stamp enforcement disabled for this run "
-            f"({_COMPAT_ENV}=0 keeps reference defaults).",
+            f"({_COMPAT_ENV} is not 0).",
             file=sys.stderr,
         )
+    else:
+        # Stamps stay enabled, so the reference itself will mine them.
+        for name in ("LINK_STAMP_TIMEOUT", "PR_STAMP_TIMEOUT"):
+            if getattr(RNS.Transport, name, 0) < _STOCK_WATCHDOG_S:
+                setattr(RNS.Transport, name, _STOCK_WATCHDOG_S)
 
 
 if True:

@@ -43,20 +43,27 @@ cd livetest/step12 && ./run.sh
 
 **Stamps (RNS 1.6.2).** Stock 1.6.2 enforces proof-of-work stamps on announces,
 path requests and link requests. `livetest/compat/sitecustomize.py` is on the
-`PYTHONPATH` of every step and has two knobs:
+`PYTHONPATH` of every step and changes nothing by default, so a bare
+`./run.sh` checks the Java port against the reference exactly as shipped. Two
+knobs exist:
 
-- `RNS_STAMP_COMPAT=0` leaves the reference's enforcement exactly as shipped.
-  This is the mode the Java port is verified against; the shim is otherwise on
-  by default so older steps can still measure the rest of the wire protocol.
+- `RNS_STAMP_COMPAT=<non-zero>` disables the stamp machinery on both peers
+  (Java reads the same variable via `TransportConstant.STAMP_COMPAT`), for
+  bisecting pre-1.6 wire behaviour. Unset or `0` means stock 1.6.2.
 - `RNS_STAMP_LEVEL=<n>` keeps enforcement on but lowers every stamp difficulty
-  to `n` on the reference. Java reads the same variable
-  (`TransportConstant.stampDifficulty`), so both peers agree.
+  to `n` on both peers (`TransportConstant.stampDifficulty`). Step 6 sets this
+  itself: a 20 announces/s flood cannot exist at stock difficulty, because the
+  reference mines each announce for minutes.
 
 At the stock difficulty the Python reference mines announce stamps on a single
 core (~0.5 Mhash/s), so its first announce can take 1–3 minutes. The Java
 livetest clients extend the path timeout automatically at stock difficulty and
 honor `RNS_PATH_TIMEOUT_MS`; shell wrappers around path-waiting clients honor
-`LIVETEST_JAVA_TIMEOUT`.
+`LIVETEST_JAVA_TIMEOUT`. The reference also cancels link-request stamp mining
+after 15 s; because mining a link request means X25519 key generation (~1.4 ms
+per candidate with RNS's pure-Python fallback), the shim raises that local
+watchdog to 120 s when stamps are enabled. Neither adjustment touches the wire
+format or the required stamp value.
 
 **Coverage matrix:**
 

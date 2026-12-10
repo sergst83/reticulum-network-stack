@@ -9,12 +9,14 @@
 # loses announces outright, never draining loses them just as surely but more
 # quietly.
 #
-# The same Python flooder drives both a Java victim and a reference RNS 1.5.2
+# The same Python flooder drives both a Java victim and a reference RNS 1.6.x
 # victim with identical ingress-control settings, so the two once-a-second
 # series can be compared directly. The reference is the specification here.
 #
 # Timings are scaled down in both configs (burst hold and penalty 4s, release
-# interval 1s, at most 20 held) so a full cycle completes in under a minute.
+# interval 1s, at most 20 held) so a full cycle completes in under a minute, and
+# the stamp difficulty is lowered so the announce burst itself is cheap enough
+# to exist (see the RNS_STAMP_LEVEL block below).
 #
 # Usage:  ./run.sh
 #
@@ -26,6 +28,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 RNS_SRC="${RNS_SRC:-$HOME/git/Reticulum}"
 WORK="$HERE/.work"
+
+# This step measures the announce ingress limiter, which needs a real burst of
+# announces. In RNS 1.6.x announce emission is gated on the stamp miner, and at
+# the stock difficulty the reference needs minutes per announce, so the flood
+# never happens (a "flood" of one announce per 45s engages nothing). Force stamp
+# enforcement ON with a low uniform difficulty for this step: both peers read
+# RNS_STAMP_LEVEL, so announcements are still stamped, mined and validated —
+# just cheaply enough to sustain 20/s. This is the same visibility trade-off as
+# the scaled-down limiter timings below.
+export RNS_STAMP_COMPAT=0
+export RNS_STAMP_LEVEL="${STEP6_STAMP_LEVEL:-8}"
 
 COUNT="${COUNT:-60}"       # announces in the flood
 RATE="${RATE:-20}"         # announces per second — well above the threshold of 3

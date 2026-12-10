@@ -21,6 +21,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+source "$HERE/../lib/configs.sh"
 RNS_SRC="${RNS_SRC:-$HOME/git/Reticulum}"
 
 PY_CONFIG="$HERE/python_config"
@@ -85,7 +86,7 @@ echo "Reference destination: $DEST_A"
 ( while true; do echo >&9; sleep 3; done ) & PIDS+=($!)
 sleep 4
 
-timeout "${LIVETEST_JAVA_TIMEOUT:-180}" java -cp "$CP" examples.Step4RequestClient "$JAVA_CONFIG" "$DEST_A" \
+timeout "${LIVETEST_JAVA_TIMEOUT:-$(livetest_java_timeout)}" java -cp "$CP" examples.Step4RequestClient "$JAVA_CONFIG" "$DEST_A" \
     > "$WORK/java_client.log" 2>&1
 RC_A=$?
 grep -aE "^\[step4a\]" "$WORK/java_client.log" | sed 's/^/  /'

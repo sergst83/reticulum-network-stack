@@ -41,7 +41,7 @@ final class LiveTestTimeout {
             }
         }
 
-        return TransportConstant.DESTINATION_VALUE >= 20.0
+        return TransportConstant.STAMPS_ENABLED && TransportConstant.DESTINATION_VALUE >= 20.0
                 ? STOCK_DIFFICULTY_PATH_TIMEOUT_MS
                 : SHORT_PATH_TIMEOUT_MS;
     }

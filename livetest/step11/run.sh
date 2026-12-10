@@ -136,11 +136,12 @@ RNS.loglevel = RNS.LOG_WARNING
 
 reticulum = RNS.Reticulum(configdir='$PY_CONFIG')
 
-# Only disable stamps when the compat shim is active. When the Java side is
-# verified against stock 1.6.x enforcement (RNS_STAMP_COMPAT=0), leave the
-# reference defaults alone so both peers exercise the real stamp machinery.
+# Only disable stamps when the compat shim is explicitly active. By default the
+# reference keeps its stock 1.6.x enforcement so both peers exercise the real
+# stamp machinery (announce mining runs in the background and does not block the
+# channel test).
 import os
-if os.environ.get('RNS_STAMP_COMPAT', '1') != '0':
+if os.environ.get('RNS_STAMP_COMPAT', '0') != '0':
     RNS.Transport.STAMP_DESTINATIONS = False
     RNS.Transport.LR_STAMPS_ENFORCED = False
 

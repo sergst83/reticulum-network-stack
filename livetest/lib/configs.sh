@@ -54,3 +54,32 @@ interfaces:
     target_port: $port
 EOF
 }
+
+# ---------------------------------------------------------------------------
+# Stamp-difficulty aware timeouts.
+#
+# At the stock RNS 1.6.x difficulty the reference mines announce stamps on a
+# single core (~0.5 Mhash/s), so its first announce is one to three minutes
+# away. Steps that wait for a path need a much larger budget than when stamping
+# is off (RNS_STAMP_COMPAT) or the difficulty is lowered (RNS_STAMP_LEVEL, which
+# steps 6 and 11-16 set where the subject needs cheap announcements). The
+# thresholds mirror examples.LiveTestTimeout on the Java side.
+# ---------------------------------------------------------------------------
+livetest_stock_stamp_difficulty() {
+    [[ "${RNS_STAMP_COMPAT:-0}" == "0" ]] || return 1
+    local level="${RNS_STAMP_LEVEL:-}"
+    [[ -z "$level" ]] && return 0
+    local int="${level%%.*}"
+    [[ "$int" =~ ^[0-9]+$ ]] || return 0
+    (( int >= 20 ))
+}
+
+# Seconds a Java client may run before the shell kills it.
+livetest_java_timeout() {
+    if livetest_stock_stamp_difficulty; then echo 900; else echo 180; fi
+}
+
+# Milliseconds a Java client waits for a path before giving up.
+livetest_path_wait_ms() {
+    if livetest_stock_stamp_difficulty; then echo 600000; else echo 30000; fi
+}

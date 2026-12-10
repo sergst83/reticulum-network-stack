@@ -19,6 +19,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 RNS_SRC="${RNS_SRC:-$HOME/git/Reticulum}"
+source "$HERE/../lib/configs.sh"
 
 PY_CONFIG="$HERE/python_config"
 JAVA_CONFIG="$HERE/java_config"
@@ -100,7 +101,7 @@ run_case() {
     log_offset="$(wc -c < "$PY_LOG")"
 
     local out
-    out="$(timeout 400 java ${JAVA_OPTS:-} -cp "$CP" examples.Step3ResourceClient \
+    out="$(timeout "${LIVETEST_JAVA_TIMEOUT:-$(livetest_java_timeout)}" java ${JAVA_OPTS:-} -cp "$CP" examples.Step3ResourceClient \
             "$JAVA_CONFIG" "$DEST_HASH" "$size" "$kind" "$meta" 2>&1)"
     local rc=$?
     echo "$out" > "$WORK/java_full_${size}_${kind}_${meta}.log"
