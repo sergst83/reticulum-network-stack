@@ -25,7 +25,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static io.reticulum.constant.ReticulumConstant.*;
@@ -70,6 +72,12 @@ import static org.apache.commons.lang3.SystemUtils.USER_HOME;
 public class Reticulum implements ExitHandler {
     private final Transport transport;
     private final AtomicBoolean exitHandlerRan = new AtomicBoolean(false);
+    /** Flag to prevent periodic jobs from starting during shutdown. */
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
+    /** Number of in-flight periodic jobs. */
+    private final AtomicInteger inFlightJobs = new AtomicInteger(0);
+    /** Monitor used to wait for in-flight periodic jobs during shutdown. */
+    private final Object periodicJobsMonitor = new Object();
 
     private ConfigObj config;
     private Path configPath;
@@ -231,13 +239,67 @@ public class Reticulum implements ExitHandler {
         if (!exitHandlerRan.compareAndSet(false, true)) {
             return;
         }
+        // Signal that shutdown is in progress — periodic jobs will skip new executions.
+        synchronized (periodicJobsMonitor) {
+            shuttingDown.set(true);
+        }
+
+        // Wait for any in-flight periodic jobs to complete (up to 5 seconds).
+        // This prevents race conditions where a periodic persistData/cleanCaches
+        // job is writing to storage at the same time as the exit handler.
+        waitForPeriodicJobs(5_000L);
+
         transport.exitHandler();
         IdentityUtils.exitHandler();
+
         // Stop the shared scheduler last, after data has been persisted. This halts
         // Transport.jobs() and the periodic announce/persist work so the mesh stops
         // recovering once shutdown has begun (previously these kept running and the
         // node appeared to "keep building the mesh" during shutdown).
         Scheduler.shutdown();
+    }
+
+    /**
+     * Run a periodic job unless shutdown is in progress. If the job is accepted,
+     * shutdown waits for it to finish before persisting/stopping the scheduler.
+     */
+    void runPeriodicJob(Runnable job) {
+        synchronized (periodicJobsMonitor) {
+            if (shuttingDown.get()) {
+                return;
+            }
+            inFlightJobs.incrementAndGet();
+        }
+
+        try {
+            job.run();
+        } finally {
+            synchronized (periodicJobsMonitor) {
+                if (inFlightJobs.decrementAndGet() <= 0) {
+                    inFlightJobs.set(0);
+                    periodicJobsMonitor.notifyAll();
+                }
+            }
+        }
+    }
+
+    private void waitForPeriodicJobs(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (periodicJobsMonitor) {
+            while (inFlightJobs.get() > 0) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) {
+                    log.warn("Periodic jobs did not complete within {}ms during shutdown", timeoutMs);
+                    return;
+                }
+                try {
+                    periodicJobsMonitor.wait(remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
     }
 
     public void persistData() {
@@ -841,17 +903,19 @@ public class Reticulum implements ExitHandler {
     private void startJobs() {
         var defaultDelaySec = 5;
         scheduler.scheduleAtFixedRate(
-                () -> {
+                () -> runPeriodicJob(() -> {
                     cleanCaches();
                     lastCacheClean.set(System.currentTimeMillis());
-                }, defaultDelaySec,
+                }),
+                defaultDelaySec,
                 CLEAN_INTERVAL,
                 SECONDS
         );
-        scheduler.scheduleAtFixedRate(() -> {
+        scheduler.scheduleAtFixedRate(
+                () -> runPeriodicJob(() -> {
                     persistData();
                     lastDataPersist.set(System.currentTimeMillis());
-                },
+                }),
                 defaultDelaySec,
                 PERSIST_INTERVAL,
                 SECONDS

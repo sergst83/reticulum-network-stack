@@ -2,6 +2,7 @@ package io.reticulum.destination;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.reticulum.Transport;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.cryptography.Token;
 import io.reticulum.identity.Identity;
 import io.reticulum.interfaces.ConnectionInterface;
@@ -33,7 +34,14 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static io.reticulum.constant.DestinationConstant.PR_TAG_WINDOW;
+import static io.reticulum.constant.IdentityConstant.EXTPAYLOADMARKER;
 import static io.reticulum.constant.IdentityConstant.NAME_HASH_LENGTH;
+import static io.reticulum.constant.IdentityConstant.STAMPLENGTH;
+import static io.reticulum.constant.TransportConstant.DESTINATION_VALUE;
+import static io.reticulum.constant.TransportConstant.LINK_COST_CAP;
+import static io.reticulum.constant.TransportConstant.LR_COST;
+import static io.reticulum.constant.TransportConstant.STAMP_COST_CAP;
+import static io.reticulum.constant.TransportConstant.STAMP_DESTINATIONS;
 import static io.reticulum.destination.DestinationType.*;
 import static io.reticulum.destination.Direction.IN;
 import static io.reticulum.destination.ProofStrategy.PROVE_NONE;
@@ -118,6 +126,16 @@ public class Destination extends AbstractDestination {
     private String name;
     private byte[] nameHash;
     private byte[] defaultAppData;
+    /** Target proof-of-work value for this destination's emitted announces. */
+    private double targetValue = DESTINATION_VALUE;
+    /** Destination-specific link request cost, or null to use the global default. */
+    private Double linkCostConfigured = null;
+    /** Cached detached announce stamp, generated on first announce. */
+    private byte[] stamp;
+    /** Value achieved by the cached announce stamp. */
+    private double stampValue;
+    /** Guards lazy stamp generation. */
+    private final Object stampLock = new Object();
     private Object callback;
     private Object proofcallback;
     /** Largest accepted request in bytes, or null for no limit. */
@@ -669,6 +687,28 @@ public class Destination extends AbstractDestination {
                 Identity.rememberRatchet(hash, ratchetPub);
             }
 
+            // Append the announce stamp ext payload when destination stamping is
+            // enabled (RNS/Destination.py:385-394). The stamp covers the destination
+            // hash, identity public key and name hash; the trailing bytes announce
+            // the destination's link request cost.
+            if (STAMP_DESTINATIONS) {
+                if (!awaitStamp()) {
+                    log.warn("Could not generate destination stamp for {}, announce emission cancelled", hexHash);
+                    return null;
+                }
+
+                var costBytes = Stamp.costToBytes(getLinkCost());
+                var extPayload = concatArrays(
+                        new byte[]{(byte) EXTPAYLOADMARKER, (byte) getExtFlags()},
+                        stamp,
+                        new byte[]{costBytes[1], costBytes[0]}
+                );
+
+                localAppData = isNull(localAppData)
+                        ? extPayload
+                        : concatArrays(localAppData, extPayload);
+            }
+
             // signed_data = hash || pubkey || nameHash || randomHash [|| ratchet] [|| appData]
             var signedData = concatArrays(hash, identity.getPublicKey(), nameHash, randomHash);
             if (ratchetPub != null) {
@@ -720,6 +760,58 @@ public class Destination extends AbstractDestination {
         }
 
         return null;
+    }
+
+    /**
+     * Material the announce stamp is bound to: the destination hash, the
+     * identity public key and the name hash (RNS {@code Destination.stamp_material}).
+     */
+    public byte[] getStampMaterial() {
+        return concatArrays(hash, identity.getPublicKey(), nameHash);
+    }
+
+    /** Reserved announce ext flags. Currently always zero (RNS {@code get_ext_flags}). */
+    public int getExtFlags() {
+        return 0x00;
+    }
+
+    /** The link request stamp cost announced for this destination. */
+    public double getLinkCost() {
+        double cost = nonNull(linkCostConfigured) ? linkCostConfigured : LR_COST;
+        return Math.max(0.0, Math.min(cost, STAMP_COST_CAP));
+    }
+
+    /** Sets a destination-specific link request stamp cost (0 disables link stamping). */
+    public void setLinkCost(double cost) {
+        this.linkCostConfigured = Math.max(0.0, Math.min(cost, LINK_COST_CAP));
+    }
+
+    /** Sets the target announce stamp value. */
+    public void setValue(double value) {
+        this.targetValue = Math.min(STAMP_COST_CAP, Math.max(value, DESTINATION_VALUE));
+    }
+
+    /**
+     * Ensures a detached announce stamp with at least the target value is
+     * available, generating and caching one on first use.
+     *
+     * @return true when a usable stamp is available
+     */
+    public boolean awaitStamp() {
+        synchronized (stampLock) {
+            if (isNull(stamp) || stampValue < Stamp.quantizeCost(getTargetValue())) {
+                var result = Stamp.generateStamp(
+                        getStampMaterial(), getTargetValue(), 0, STAMPLENGTH);
+                if (isNull(result.stamp)) {
+                    return false;
+                }
+                this.stamp = result.stamp;
+                this.stampValue = result.value;
+                log.debug("Generated announce stamp with value {} for {}", stampValue, this);
+            }
+        }
+
+        return nonNull(stamp);
     }
 
     private void incomingLinkRequest(@NonNull final Packet packet) {

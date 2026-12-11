@@ -3,6 +3,7 @@ package io.reticulum.utils;
 import lombok.experimental.UtilityClass;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -62,9 +63,12 @@ public class Scheduler {
             while (true) {
                 try {
                     future.get();
+                } catch (CancellationException e) {
+                    log.debug("Scheduled task cancelled, stopping watchdog");
+                    return;
                 } catch (ExecutionException e) {
                     //restart
-                    log.error("Execution exception. Restarting jod", e);
+                    log.error("Execution exception. Restarting job", e);
                     scheduleWithFixedDelaySafe(command, delay, unite);
                     return;
                 } catch (InterruptedException e) {

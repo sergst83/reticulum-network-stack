@@ -98,7 +98,7 @@ fi
 echo "peer A destination: $DEST"
 sleep 6
 
-timeout 180 java -cp "$CP" examples.Step5FramingClient "$HERE/peer_b_config" "$DEST" "$EXPECTED_MTU" \
+timeout "${LIVETEST_JAVA_TIMEOUT:-180}" java -cp "$CP" examples.Step5FramingClient "$HERE/peer_b_config" "$DEST" "$EXPECTED_MTU" \
     > "$WORK/peer_b.log" 2>&1
 RC1=$?
 grep -aE "^\[step5\]" "$WORK/peer_b.log" | sed 's/^/  /'

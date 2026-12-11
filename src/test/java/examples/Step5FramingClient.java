@@ -39,7 +39,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public class Step5FramingClient {
 
     private static final String APP_NAME = "example_utilities";
-    private static final long PATH_TIMEOUT_MS = 30_000;
+    private static final long PATH_TIMEOUT_MS = LiveTestTimeout.pathTimeoutMs();
     private static final long LINK_TIMEOUT_S = 30;
     private static final long REPLY_TIMEOUT_S = 60;
 

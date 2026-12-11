@@ -9,12 +9,14 @@
 # loses announces outright, never draining loses them just as surely but more
 # quietly.
 #
-# The same Python flooder drives both a Java victim and a reference RNS 1.5.2
+# The same Python flooder drives both a Java victim and a reference RNS 1.6.x
 # victim with identical ingress-control settings, so the two once-a-second
 # series can be compared directly. The reference is the specification here.
 #
 # Timings are scaled down in both configs (burst hold and penalty 4s, release
-# interval 1s, at most 20 held) so a full cycle completes in under a minute.
+# interval 1s, at most 20 held) so a full cycle completes in under a minute, and
+# the stamp difficulty is lowered so the announce burst itself is cheap enough
+# to exist (see the RNS_STAMP_LEVEL block below).
 #
 # Usage:  ./run.sh
 #
@@ -26,6 +28,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 RNS_SRC="${RNS_SRC:-$HOME/git/Reticulum}"
 WORK="$HERE/.work"
+
+# This step measures the announce ingress limiter, which needs a real burst of
+# announces. In RNS 1.6.x announce emission is gated on the stamp miner, and at
+# the stock difficulty the reference needs minutes per announce, so the flood
+# never happens (a "flood" of one announce per 45s engages nothing). Force stamp
+# enforcement ON with a low uniform difficulty for this step: both peers read
+# RNS_STAMP_LEVEL, so announcements are still stamped, mined and validated —
+# just cheaply enough to sustain 20/s. This is the same visibility trade-off as
+# the scaled-down limiter timings below.
+export RNS_STAMP_COMPAT=0
+export RNS_STAMP_LEVEL="${STEP6_STAMP_LEVEL:-8}"
 
 COUNT="${COUNT:-60}"       # announces in the flood
 RATE="${RATE:-20}"         # announces per second — well above the threshold of 3
@@ -44,7 +57,7 @@ rm -rf "$HERE"/*_config/storage
 
 say "Preparing"
 [[ -d "$RNS_SRC/RNS" ]] || { echo "FAIL: no Reticulum checkout at $RNS_SRC"; exit 1; }
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
 echo "Reference RNS: $PY_VERSION"
 echo "Flood: $COUNT announces at $RATE/s (threshold is 3/s), observing ${OBSERVE}s"
 
@@ -74,7 +87,7 @@ run_side() {
         return 1
     fi
 
-    PYTHONPATH="$RNS_SRC" timeout 180 python3 -u "$HERE/flooder.py" \
+    PYTHONPATH="$HERE/../compat:$RNS_SRC" timeout 180 python3 -u "$HERE/flooder.py" \
         "$HERE/$flooder_cfg" "$COUNT" "$RATE" "$SETTLE" "$OBSERVE" > "$flog" 2>&1 &
     local fpid=$!
     PIDS+=("$fpid")
@@ -112,7 +125,7 @@ grep -aE "^\[step6-victim\] t=" "$WORK/java_victim.log" | sed 's/^/  /'
 
 say "Reference victim (Python RNS $PY_VERSION)"
 run_side python flooder_python_config \
-    env PYTHONPATH="$RNS_SRC" timeout 180 python3 -u "$HERE/py_victim.py" "$HERE/victim_python_config" "$OBSERVE"
+    env PYTHONPATH="$HERE/../compat:$RNS_SRC" timeout 180 python3 -u "$HERE/py_victim.py" "$HERE/victim_python_config" "$OBSERVE"
 grep -aE "^\[step6-victim\] t=" "$WORK/python_victim.log" | sed 's/^/  /'
 
 say "Comparison"

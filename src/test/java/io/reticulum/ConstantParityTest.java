@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.reticulum.constant.IdentityConstant.DERIVED_KEY_LENGTH;
 import static io.reticulum.constant.IdentityConstant.DERIVED_KEY_LENGTH_LEGACY;
+import static io.reticulum.constant.IdentityConstant.SIGLENGTH;
 import static io.reticulum.constant.IdentityConstant.NAME_HASH_LENGTH;
 import static io.reticulum.constant.IdentityConstant.RATCHETSIZE;
 import static io.reticulum.constant.IdentityConstant.RATCHET_EXPIRY;
@@ -51,12 +52,22 @@ import static io.reticulum.constant.TransportConstant.PATH_REQUEST_GRACE;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_MI;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_RG;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_TIMEOUT;
+import static io.reticulum.constant.TransportConstant.PERSIST_RANDOM_BLOBS;
 import static io.reticulum.constant.TransportConstant.REVERSE_TIMEOUT;
 import static io.reticulum.constant.TransportConstant.ROAMING_PATH_TIME;
+import static io.reticulum.constant.TransportConstant.STAMP_COST_CAP;
+import static io.reticulum.constant.TransportConstant.STAMPS_ENABLED;
+import static io.reticulum.constant.TransportConstant.STAMPS_ENFORCED;
+import static io.reticulum.constant.TransportConstant.UNUSED_DESTINATION_LINGER;
+import static io.reticulum.constant.TransportConstant.UNUSED_PATH_LINGER;
+import static io.reticulum.constant.TransportConstant.UNUSED_PATH_LINGER_LEAF;
+import static io.reticulum.constant.TransportConstant.LR_COST;
+import static io.reticulum.constant.TransportConstant.LR_STAMPS_ENFORCED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Pins the protocol constants shared with Python RNS 1.5.2 to the reference
+ * Pins the protocol constants shared with Python RNS 1.6.2 to the reference
  * values, so drift shows up as a test failure rather than as subtly divergent
  * behaviour on a live network.
  * <p>
@@ -96,12 +107,21 @@ class ConstantParityTest {
         assertEquals(2, LOCAL_REBROADCASTS_MAX);
         assertEquals(15, PATH_REQUEST_TIMEOUT);
         assertEquals(20, PATH_REQUEST_MI, "was 5 — Java requested paths 4x too often");
-        assertEquals(480, REVERSE_TIMEOUT, "8 minutes, was 30");
+        assertEquals(180, REVERSE_TIMEOUT, "3 minutes, was 8");
         assertEquals(604800, DESTINATION_TIMEOUT);
         assertEquals(1024, MAX_RECEIPTS);
         assertEquals(16, MAX_RATE_TIMESTAMPS);
         assertEquals(64, MAX_RANDOM_BLOBS, "was 128");
         assertEquals(512, LOCAL_CLIENT_CACHE_MAXSIZE);
+        assertEquals(6300, UNUSED_PATH_LINGER, "RNS 1.6.2: 60*60*1.75 seconds");
+        assertEquals(720, UNUSED_PATH_LINGER_LEAF, "12 minutes");
+        assertEquals(360, UNUSED_DESTINATION_LINGER, "6 minutes");
+        assertEquals(32, PERSIST_RANDOM_BLOBS);
+        assertTrue(STAMPS_ENABLED);
+        assertTrue(STAMPS_ENFORCED);
+        assertTrue(LR_STAMPS_ENFORCED);
+        assertEquals(100, STAMP_COST_CAP);
+        assertEquals(12.5, LR_COST);
     }
 
     @Test
@@ -134,6 +154,7 @@ class ConstantParityTest {
         assertEquals(48, TOKEN_OVERHEAD);
         assertEquals(64, DERIVED_KEY_LENGTH, "AES-256");
         assertEquals(32, DERIVED_KEY_LENGTH_LEGACY);
+        assertEquals(512, SIGLENGTH, "Ed25519 signature length in bits (64 bytes)");
         assertEquals(256, RATCHETSIZE);
         assertEquals(2592000, RATCHET_EXPIRY, "30 days");
         assertEquals(80, NAME_HASH_LENGTH);

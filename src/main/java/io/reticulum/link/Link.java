@@ -4,6 +4,7 @@ import io.reticulum.Reticulum;
 import io.reticulum.Transport;
 import io.reticulum.channel.Channel;
 import io.reticulum.channel.LinkChannelOutlet;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.cryptography.Token;
 import io.reticulum.destination.AbstractDestination;
 import io.reticulum.destination.Destination;
@@ -11,6 +12,7 @@ import io.reticulum.destination.DestinationType;
 import io.reticulum.destination.Request;
 import io.reticulum.destination.Response;
 import io.reticulum.identity.Identity;
+import io.reticulum.identity.IdentityKnownDestination;
 import io.reticulum.interfaces.ConnectionInterface;
 import io.reticulum.packet.Packet;
 import io.reticulum.packet.PacketContextType;
@@ -78,6 +80,9 @@ import static io.reticulum.constant.IdentityConstant.TOKEN_OVERHEAD;
 import static io.reticulum.constant.ReticulumConstant.HEADER_MINSIZE;
 import static io.reticulum.constant.ReticulumConstant.IFAC_MIN_SIZE;
 import static io.reticulum.constant.ReticulumConstant.MTU;
+import static io.reticulum.constant.TransportConstant.ALWAYS_STAMP_LRS;
+import static io.reticulum.constant.TransportConstant.LR_COST;
+import static io.reticulum.constant.TransportConstant.STAMP_LRS;
 import static io.reticulum.constant.ResourceConstant.HASHMAP_IS_EXHAUSTED;
 import static io.reticulum.constant.ResourceConstant.MAPHASH_LEN;
 import static io.reticulum.constant.ResourceConstant.RESPONSE_MAX_GRACE_TIME;
@@ -229,22 +234,46 @@ public class Link extends AbstractDestination {
         }
         if (isNull(this.destination)) {
             this.initiator = false;
-            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
             this.sigPrv = owner.getIdentity().getSigPrv();
+            this.sigPub = sigPrv.generatePublicKey();
+            this.sigPubBytes = sigPub.getEncoded();
+            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
         } else {
             this.initiator = true;
             this.expectedHops = Transport.getInstance().hopsTo(destination.getHash());
             this.establishmentTimeout = Transport.getInstance().firstHopTimeout(destination.getHash())
                     + ESTABLISHMENT_TIMEOUT_PER_HOP * Math.max(1, Transport.getInstance().hopsTo(destination.getHash()));
-            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
+
+            // A fresh signing key is generated per link request. When link request
+            // stamping applies, the X25519 public key is generated such that it
+            // satisfies the announced link cost over the material
+            // destination_hash || sig_pub_bytes (RNS/Link.py:320-387).
             this.sigPrv = new Ed25519PrivateKeyParameters(new SecureRandom());
+            this.sigPub = sigPrv.generatePublicKey();
+            this.sigPubBytes = sigPub.getEncoded();
+
+            var recalledCost = IdentityKnownDestination.recallLinkCost(destination.getHash());
+            double linkCost = nonNull(recalledCost)
+                    ? recalledCost
+                    : (ALWAYS_STAMP_LRS ? LR_COST : 0.0);
+
+            if (STAMP_LRS && linkCost > 0) {
+                var stampMaterial = concatArrays(destination.getHash(), sigPubBytes);
+                var stampedKey = Stamp.generateStampedKey(stampMaterial, linkCost);
+                if (isNull(stampedKey)) {
+                    throw new IllegalStateException("Could not generate link request stamp for "
+                            + Hex.encodeHexString(destination.getHash()));
+                }
+                this.prv = new X25519PrivateKeyParameters(stampedKey.privateBytes, 0);
+                log.debug("Generated stamped link request key with value {} for {}",
+                        stampedKey.value, Hex.encodeHexString(destination.getHash()));
+            } else {
+                this.prv = new X25519PrivateKeyParameters(new SecureRandom());
+            }
         }
 
         this.pub = prv.generatePublicKey();
         this.pubBytes = pub.getEncoded();
-
-        this.sigPub = sigPrv.generatePublicKey();
-        this.sigPubBytes = sigPub.getEncoded();
 
         if (isNull(peerPubBytes)) {
             this.peerPub = null;
@@ -436,6 +465,7 @@ public class Link extends AbstractDestination {
         if (!ENABLED_MODES.contains(mode)) {
             throw new IllegalArgumentException("Requested link mode " + modeDescription(mode) + " not enabled");
         }
+        // Python: signalling_value = (mtu & MTU_BYTEMASK) + (((mode<<5) & MODE_BYTEMASK)<<16)
         int value = (mtu & MTU_BYTEMASK) | (((mode << 5) & MODE_BYTEMASK) << 16);
         return new byte[]{(byte) (value >> 16), (byte) (value >> 8), (byte) value};
     }
@@ -530,7 +560,8 @@ public class Link extends AbstractDestination {
      */
     public static int modeFromLrPacket(byte[] data) {
         if (getLength(data) > ECPUBSIZE) {
-            return (data[ECPUBSIZE] & 0xFF) >> 5;
+            // Python: (packet.data[ECPUBSIZE] & MODE_BYTEMASK) >> 5
+            return (data[ECPUBSIZE] & MODE_BYTEMASK) >> 5;
         }
         return MODE_DEFAULT;
     }
@@ -623,7 +654,8 @@ public class Link extends AbstractDestination {
                         }
 
                         try (var packer = MessagePack.newDefaultBufferPacker()) {
-                            packer.packFloat((float) this.rtt);
+                            // Python sends RTT in seconds, Java stores in milliseconds
+                            packer.packFloat((float) (this.rtt / 1000.0f));
 
                             var rttData = packer.toByteArray();
                             var rttPacket = new Packet(this, rttData, LRRTT);
@@ -640,9 +672,14 @@ public class Link extends AbstractDestination {
                     }
                 }
             }
-        } catch (Exception e) {
+        } catch (IllegalStateException e) {
+            // Expected: protocol violations (invalid mode, invalid state, signature mismatch)
             status = CLOSED;
-            log.error("An error ocurred while validating link request proof on {}", this, e);
+            log.error("Link {} validation failed (protocol error): {}", this, e.getMessage());
+        } catch (Exception e) {
+            // Unexpected: fail closed without crashing the transport path.
+            status = CLOSED;
+            log.error("Link {} validation failed with unexpected error", this, e);
         }
     }
 
@@ -788,7 +825,8 @@ public class Link extends AbstractDestination {
             var plainText = decrypt(packet.getData());
             if (nonNull(plainText)) {
                 try (var unpacker = MessagePack.newDefaultUnpacker(plainText)) {
-                    rtt = Math.max(measuredRtt, (long) unpacker.unpackFloat());
+                    // Python sends RTT in seconds, convert to milliseconds
+                    rtt = Math.max(measuredRtt, (long) (unpacker.unpackFloat() * 1000));
                 }
 
                 this.status = ACTIVE;
@@ -1087,7 +1125,7 @@ public class Link extends AbstractDestination {
                                 }
 
                                 if (now.compareTo(time.plusSeconds(staleTime)) >= 0) {
-                                    sleepTime =  + Duration.ofSeconds(STALE_GRACE).plusMillis(this.rtt * this.keepaliveTimeoutFactor).toMillis();
+                                    sleepTime = Duration.ofSeconds(STALE_GRACE).plusMillis(this.rtt * this.keepaliveTimeoutFactor).toMillis();
                                     status = STALE;
                                 } else {
                                     sleepTime = Duration.ofSeconds(keepalive).toMillis();
@@ -1098,6 +1136,10 @@ public class Link extends AbstractDestination {
                             log.info("link status: {}", this.status);
                             break;
                         case STALE:
+                            // Python: sends LINKCLOSE before transitioning to CLOSED
+                            var teardownPacket = new Packet(this, this.linkId, LINKCLOSE);
+                            teardownPacket.send();
+                            this.hadOutbound();
                             sleepTime = 1;
                             status = CLOSED;
                             teardownReason = TIMEOUT;
@@ -1561,9 +1603,22 @@ public class Link extends AbstractDestination {
                                 }
                             }
                         }
+                    } else if (packet.getContext() == PacketContextType.RESOURCE_RCL) {
+                        // Receiver cancelled the resource — reject outgoing resource
+                        var plaintext = decrypt(packet.getData());
+                        if (nonNull(plaintext)) {
+                            updatePhyStats(packet);
+                            var resourceHash = subarray(plaintext, 0, HASHLENGTH / 8);
+                            for (Resource resource : outgoingResources) {
+                                if (Arrays.equals(resourceHash, resource.getHash())) {
+                                    resource._rejected();
+                                }
+                            }
+                        }
                     } else if (packet.getContext() == PacketContextType.KEEPALIVE) {
+                        // Python: responder sends 0xFE in reply to initiator's 0xFF
                         if (isFalse(initiator) && Arrays.equals(packet.getData(), new byte[] {(byte) 0xFF})) {
-                            var keepalivePacket = new Packet(this, new byte[] {(byte) 0xFF}, PacketContextType.KEEPALIVE);
+                            var keepalivePacket = new Packet(this, new byte[] {(byte) 0xFE}, PacketContextType.KEEPALIVE);
                             keepalivePacket.send();
                             this.hadOutbound();
                         }

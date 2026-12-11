@@ -86,38 +86,11 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
             var inFrame = false;
             var escape = false;
             var dataBuffer = new ByteArrayOutputStream();
-            if (inputStream.available() > 0) {
-                while (inputStream.available() > 0) {
-                    var singlByte = inputStream.read();
-                    if (inFrame && singlByte == FLAG) {
-                        inFrame = false;
-                        try {
-                            processIncoming(dataBuffer.toByteArray());
-                        } catch (RuntimeException e) {
-                            // Would otherwise escape run() and end this interface's reader thread.
-                            log.error("{}: error processing incoming frame, dropping it", this, e);
-                        }
-                    } else if (singlByte == FLAG) {
-                        inFrame = true;
-                        dataBuffer.reset();
-                    } else if (inFrame && dataBuffer.size() < getHwMtu()) {
-                        if (singlByte == ESC) {
-                            escape = true;
-                        } else {
-                            if (escape) {
-                                if (singlByte == (FLAG ^ ESC_MASK)) {
-                                    singlByte = FLAG;
-                                }
-                                if (singlByte == (ESC ^ ESC_MASK)) {
-                                    singlByte = ESC;
-                                }
-                                escape = false;
-                            }
-                            dataBuffer.write(singlByte);;
-                        }
-                    }
-                }
-            } else {
+
+            // Use a blocking read. inputStream.read() blocks until a byte arrives or the stream is closed.
+            var byteRead = inputStream.read();
+            if (byteRead == -1) {
+                // Stream closed
                 online.set(false);
                 if (isConnectedToSharedInstance && !detached) {
                     log.warn("Socket for {} was closed, attempting to reconnect...", this);
@@ -126,6 +99,50 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
                 } else {
                     teardown(true);
                 }
+                return;
+            }
+
+            // Process bytes in a blocking loop
+            while (byteRead != -1) {
+                if (inFrame && byteRead == FLAG) {
+                    inFrame = false;
+                    try {
+                        processIncoming(dataBuffer.toByteArray());
+                    } catch (RuntimeException e) {
+                        // Would otherwise escape run() and end this interface's reader thread.
+                        log.error("{}: error processing incoming frame, dropping it", this, e);
+                    }
+                    dataBuffer.reset();
+                } else if (byteRead == FLAG) {
+                    inFrame = true;
+                    dataBuffer.reset();
+                } else if (inFrame && dataBuffer.size() < getHwMtu()) {
+                    if (byteRead == ESC) {
+                        escape = true;
+                    } else {
+                        if (escape) {
+                            if (byteRead == (FLAG ^ ESC_MASK)) {
+                                byteRead = FLAG;
+                            }
+                            if (byteRead == (ESC ^ ESC_MASK)) {
+                                byteRead = ESC;
+                            }
+                            escape = false;
+                        }
+                        dataBuffer.write(byteRead);
+                    }
+                }
+                byteRead = inputStream.read();
+            }
+
+            // byteRead == -1: stream closed
+            online.set(false);
+            if (isConnectedToSharedInstance && !detached) {
+                log.warn("Socket for {} was closed, attempting to reconnect...", this);
+                Transport.getInstance().sharedConnectionDisappeared();
+                reconnect();
+            } else {
+                teardown(true);
             }
         } catch (IOException | InterruptedException e) {
             online.set(false);

@@ -28,6 +28,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+source "$HERE/../lib/configs.sh"
 WORK="$HERE/.work"
 
 PIDS=()
@@ -76,7 +77,7 @@ run_case() {
     echo "  responder destination: $dest"
     sleep 4
 
-    timeout 180 java -cp "$CP" examples.Step5FramingClient "$HERE/$client_cfg" "$dest" "$expected" \
+    timeout "${LIVETEST_JAVA_TIMEOUT:-$(livetest_java_timeout)}" java -cp "$CP" examples.Step5FramingClient "$HERE/$client_cfg" "$dest" "$expected" \
         > "$clog" 2>&1
     local rc=$?
     grep -aE "^\[step5\]" "$clog" | sed 's/^/  /'

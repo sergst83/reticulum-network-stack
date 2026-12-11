@@ -21,6 +21,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+source "$HERE/../lib/configs.sh"
 RNS_SRC="${RNS_SRC:-$HOME/git/Reticulum}"
 
 PY_CONFIG="$HERE/python_config"
@@ -48,7 +49,7 @@ rm -f "$WORK"/*.log
 
 say "Preparing"
 [[ -d "$RNS_SRC/RNS" ]] || { echo "FAIL: no Reticulum checkout at $RNS_SRC"; exit 1; }
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
 echo "Reference RNS: $PY_VERSION"
 
 CP_FILE="$WORK/classpath.txt"
@@ -64,7 +65,7 @@ say "4a: Java requester -> reference Examples/Request.py"
 
 rm -f "$WORK/server_stdin"; mkfifo "$WORK/server_stdin"; exec 9<> "$WORK/server_stdin"
 
-PYTHONPATH="$RNS_SRC" python3 -u "$RNS_SRC/Examples/Request.py" \
+PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -u "$RNS_SRC/Examples/Request.py" \
     -s --config "$PY_CONFIG" <&9 > "$WORK/py_server.log" 2>&1 &
 PIDS+=($!)
 
@@ -85,7 +86,7 @@ echo "Reference destination: $DEST_A"
 ( while true; do echo >&9; sleep 3; done ) & PIDS+=($!)
 sleep 4
 
-timeout 180 java -cp "$CP" examples.Step4RequestClient "$JAVA_CONFIG" "$DEST_A" \
+timeout "${LIVETEST_JAVA_TIMEOUT:-$(livetest_java_timeout)}" java -cp "$CP" examples.Step4RequestClient "$JAVA_CONFIG" "$DEST_A" \
     > "$WORK/java_client.log" 2>&1
 RC_A=$?
 grep -aE "^\[step4a\]" "$WORK/java_client.log" | sed 's/^/  /'
@@ -109,7 +110,7 @@ DEST_B=""; FIRST32=""
 for _ in $(seq 1 60); do
     DEST_B="$(grep -a 'destination <' "$WORK/java_server.log" 2>/dev/null \
         | grep -oE '<[0-9a-f]{32}>' | head -1 | tr -d '<>')"
-    FIRST32="$(grep -aoP '(?<=\[step4b\] first32 ).*' "$WORK/java_server.log" 2>/dev/null | head -1)"
+    FIRST32="$(sed -nE 's/.*\[step4b\] first32 (.*)/\1/p' "$WORK/java_server.log" 2>/dev/null | head -1)"
     [[ -n "$DEST_B" && -n "$FIRST32" ]] && break
     sleep 0.5
 done
@@ -121,7 +122,7 @@ echo "Java destination: $DEST_B"
 echo "Expecting large/file body of $LARGE_BYTES bytes, first32 $FIRST32"
 sleep 5
 
-PYTHONPATH="$RNS_SRC" timeout 240 python3 -u "$HERE/py_requester.py" \
+PYTHONPATH="$HERE/../compat:$RNS_SRC" timeout 240 python3 -u "$HERE/py_requester.py" \
     "$HERE/python_client_config" "$DEST_B" "$LARGE_BYTES" "$FIRST32" > "$WORK/py_requester.log" 2>&1
 RC_B=$?
 grep -aE "^\[step4b\]" "$WORK/py_requester.log" | sed 's/^/  /'

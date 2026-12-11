@@ -19,6 +19,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 RNS_SRC="${RNS_SRC:-$HOME/git/Reticulum}"
+source "$HERE/../lib/configs.sh"
 
 PY_CONFIG="$HERE/python_config"
 JAVA_CONFIG="$HERE/java_config"
@@ -48,7 +49,7 @@ rm -rf "$PY_CONFIG/storage" "$JAVA_CONFIG/storage"
 say "Preparing"
 
 [[ -d "$RNS_SRC/RNS" ]] || { echo "FAIL: no Reticulum checkout at $RNS_SRC"; exit 1; }
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
 echo "Reference RNS: $PY_VERSION"
 
 CP_FILE="$WORK/classpath.txt"
@@ -62,7 +63,7 @@ say "Starting Python resource server (reference Examples/Resource.py -s)"
 
 rm -f "$WORK/server_stdin"; mkfifo "$WORK/server_stdin"; exec 9<> "$WORK/server_stdin"
 
-PYTHONPATH="$RNS_SRC" python3 "$RNS_SRC/Examples/Resource.py" \
+PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 "$RNS_SRC/Examples/Resource.py" \
     -s --config "$PY_CONFIG" <&9 > "$PY_LOG" 2>&1 &
 SERVER_PID=$!
 
@@ -100,7 +101,7 @@ run_case() {
     log_offset="$(wc -c < "$PY_LOG")"
 
     local out
-    out="$(timeout 400 java ${JAVA_OPTS:-} -cp "$CP" examples.Step3ResourceClient \
+    out="$(timeout "${LIVETEST_JAVA_TIMEOUT:-$(livetest_java_timeout)}" java ${JAVA_OPTS:-} -cp "$CP" examples.Step3ResourceClient \
             "$JAVA_CONFIG" "$DEST_HASH" "$size" "$kind" "$meta" 2>&1)"
     local rc=$?
     echo "$out" > "$WORK/java_full_${size}_${kind}_${meta}.log"
@@ -112,8 +113,8 @@ run_case() {
     fi
 
     local sent_len sent_first32
-    sent_len="$(echo "$out"    | grep -oP '(?<=SENT_LENGTH ).*'  | tail -1)"
-    sent_first32="$(echo "$out" | grep -oP '(?<=SENT_FIRST32 ).*' | tail -1)"
+    sent_len="$(echo "$out"    | sed -nE 's/.*SENT_LENGTH (.*)/\1/p'  | tail -1)"
+    sent_first32="$(echo "$out" | sed -nE 's/.*SENT_FIRST32 (.*)/\1/p' | tail -1)"
 
     # Give the receiver a moment to finish assembling and log
     sleep 5
@@ -121,9 +122,9 @@ run_case() {
     seen="$(tail -c "+$((log_offset + 1))" "$PY_LOG")"
 
     local got_len got_first32
-    got_len="$(echo "$seen"     | grep -oP '(?<=Data length: )\d+' | tail -1)"
+    got_len="$(echo "$seen"     | sed -nE 's/.*Data length: ([0-9]+).*/\1/p' | tail -1)"
     # The reference logs colon-delimited hex (RNS.hexrep): 84:ba:ac:...
-    got_first32="$(echo "$seen" | grep -oP '(?<=First 32 bytes of data: ).*' | tail -1 | tr -d ' :' | tr 'A-F' 'a-f')"
+    got_first32="$(echo "$seen" | sed -nE 's/.*First 32 bytes of data: (.*)/\1/p' | tail -1 | tr -d ' :' | tr 'A-F' 'a-f')"
 
     if [[ -z "$got_len" ]]; then
         echo "  -> FAIL: the reference never reported a completed resource"
@@ -143,7 +144,7 @@ run_case() {
 
     if [[ "$meta" == "metadata" ]]; then
         local got_meta
-        got_meta="$(echo "$seen" | grep -oP '(?<=Metadata: ).*' | tail -1)"
+        got_meta="$(echo "$seen" | sed -nE 's/.*Metadata: (.*)/\1/p' | tail -1)"
         if [[ -z "$got_meta" || "$got_meta" == "None" ]]; then
             echo "  -> FAIL: metadata was sent but the reference decoded: ${got_meta:-<nothing>}"
             FAILURES=$((FAILURES+1)); return

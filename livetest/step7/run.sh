@@ -42,7 +42,7 @@ mkdir -p "$WORK/bin"
 
 say "Preparing"
 [[ -d "$RNS_SRC/RNS" ]] || { echo "FAIL: no Reticulum checkout at $RNS_SRC"; exit 1; }
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c 'import RNS._version as v; print(v.__version__)')"
 echo "Reference RNS: $PY_VERSION"
 
 CP_FILE="$HERE/../step4/.work/classpath.txt"
@@ -55,7 +55,7 @@ CP="$(cat "$CP_FILE"):$REPO/target/classes:$REPO/target/test-classes"
 # The stock remote helper, exactly as RNS installs it, on git's PATH
 cat > "$WORK/bin/git-remote-rns" <<EOF
 #!/usr/bin/env bash
-export PYTHONPATH="$RNS_SRC"
+export PYTHONPATH="$HERE/../compat:$RNS_SRC"
 exec python3 -c 'import sys; from RNS.Utilities.rngit.client import main; sys.argv[0] = "git-remote-rns"; main()' "\$@"
 EOF
 chmod +x "$WORK/bin/git-remote-rns"
@@ -141,7 +141,7 @@ else
 fi
 
 say "7d: a slow request does not block the next one on the same link"
-PYTHONPATH="$RNS_SRC" timeout 60 python3 -u "$HERE/py_concurrent.py" "$HERE/python_client_config" "$DEST" \
+PYTHONPATH="$HERE/../compat:$RNS_SRC" timeout 60 python3 -u "$HERE/py_concurrent.py" "$HERE/python_client_config" "$DEST" \
     > "$WORK/concurrent.log" 2>&1
 RC=$?
 grep -a '^\[step7d\]' "$WORK/concurrent.log" | sed 's/^/  /'

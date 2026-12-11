@@ -15,13 +15,24 @@ public class IdentityConstant {
     public static final int AES128_BLOCKSIZE = 16;      // In bytes
     public static final int AES256_BLOCKSIZE = 16;      // In bytes
     public static final int HASHLENGTH = 256;           // In bits
-    public static final int SIGLENGTH = KEYSIZE;        // In bits
+    public static final int SIGLENGTH = KEYSIZE;        // In bits (Ed25519 signatures are 512 bits = 64 bytes)
     public static final int RATCHETSIZE = 256;          // In bits
 
     /** Expiry time for received ratchet keys in seconds (30 days). */
     public static final long RATCHET_EXPIRY = 60L * 60 * 24 * 30;
 
     public static final int NAME_HASH_LENGTH = 80;
+
+    /** Length in bytes of the detached stamp carried in announce ext payloads. */
+    public static final int STAMPLENGTH = 14;
+    /** Length in bytes of the announce ext header (marker + flags). */
+    public static final int EXTHEADERLENGTH = 2;
+    /** Length in bytes of the encoded link request cost in the ext payload. */
+    public static final int LRCOSTLENGTH = 2;
+    /** Total length in bytes of the announce ext payload (header + stamp + lr cost). */
+    public static final int EXTPAYLOADLENGTH = EXTHEADERLENGTH + STAMPLENGTH + LRCOSTLENGTH;
+    /** Marker byte identifying an announce/path-request ext payload. */
+    public static final int EXTPAYLOADMARKER = 0xC1;
 
     /**
      * Length in bytes of the key derived by HKDF for token encryption.

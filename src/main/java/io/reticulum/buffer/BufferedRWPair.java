@@ -40,6 +40,9 @@ public class BufferedRWPair {
     /**
      * Writes all bytes (split over as many channel messages as needed).
      *
+     * @param b   the byte array to write
+     * @param off the offset in the array
+     * @param len the number of bytes to write
      * @return true if every byte was handed to the channel; false if the link closed or no
      *         window space became available in time (the stream is then incomplete)
      */
@@ -53,7 +56,14 @@ public class BufferedRWPair {
         }
     }
 
-    /** @see #write(byte[], int, int) */
+    /**
+     * Writes all bytes (split over as many channel messages as needed).
+     *
+     * @param b the byte array to write
+     * @return true if every byte was handed to the channel; false if the link closed or no
+     *         window space became available in time (the stream is then incomplete)
+     * @see #write(byte[], int, int)
+     */
     public boolean write(byte[] b) {
         return write(b, 0, b.length);
     }

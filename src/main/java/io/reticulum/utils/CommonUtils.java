@@ -1,9 +1,8 @@
 package io.reticulum.utils;
 
 import lombok.NoArgsConstructor;
-import org.apache.commons.lang3.ArrayUtils;
 
-import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntConsumer;
 
@@ -93,15 +92,15 @@ public final class CommonUtils {
     }
 
     public static byte[] longToByteArray(long value, int arraySize) {
+        if (arraySize < 1 || arraySize > 8) {
+            throw new IllegalArgumentException("longToByteArray requires arraySize between 1 and 8");
+        }
+        var full = ByteBuffer.allocate(8).putLong(value).array();
+        if (arraySize == 8) {
+            return full;
+        }
         var result = new byte[arraySize];
-        var valArray = BigInteger.valueOf(value).toByteArray();
-        for (int i = 0; i < valArray.length && i < result.length; i++) {
-            result[i] = valArray[i];
-        }
-        if (valArray.length < result.length) {
-            ArrayUtils.shift(result, result.length - valArray.length);
-        }
-
+        System.arraycopy(full, 8 - arraySize, result, 0, arraySize);
         return result;
     }
 }
