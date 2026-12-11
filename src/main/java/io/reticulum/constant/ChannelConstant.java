@@ -12,6 +12,9 @@ public class ChannelConstant {
      * Absolute minimum window size
      */
     public static final int WINDOW_MIN = 2;
+    /**
+     * Lower bound for {@code WINDOW_MIN} on slow links (Java extension — no Python equivalent).
+     */
     public static final int WINDOW_MIN_LIMIT_SLOW    = 2;
     public static final int WINDOW_MIN_LIMIT_MEDIUM  = 5;
     public static final int WINDOW_MIN_LIMIT_FAST = 16;

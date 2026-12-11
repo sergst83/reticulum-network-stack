@@ -496,8 +496,7 @@ public class Link extends AbstractDestination {
     public static int modeFromLpPacket(byte[] data) {
         int offset = SIGLENGTH / 8 + ECPUBSIZE / 2;
         if (getLength(data) > offset) {
-            // Python: packet.data[offset] >> 5 (but signalling bytes already have mode in high 3 bits)
-            return (data[offset] & MODE_BYTEMASK) >> 5;
+            return (data[offset] & 0xFF) >> 5;
         }
         return MODE_DEFAULT;
     }
@@ -1126,7 +1125,7 @@ public class Link extends AbstractDestination {
                                 }
 
                                 if (now.compareTo(time.plusSeconds(staleTime)) >= 0) {
-                                    sleepTime =  + Duration.ofSeconds(STALE_GRACE).plusMillis(this.rtt * this.keepaliveTimeoutFactor).toMillis();
+                                    sleepTime = Duration.ofSeconds(STALE_GRACE).plusMillis(this.rtt * this.keepaliveTimeoutFactor).toMillis();
                                     status = STALE;
                                 } else {
                                     sleepTime = Duration.ofSeconds(keepalive).toMillis();
