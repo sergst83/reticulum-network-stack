@@ -497,7 +497,7 @@ public final class Transport implements ExitHandler {
 
     private Transport(@NonNull final Reticulum reticulum) {
         this.owner = reticulum;
-        this.storage = Storage.init(reticulum.getStoragePath());
+        this.storage = Storage.init(reticulum.getStoragePath(), reticulum.getStorageOptions());
     }
 
     public static Transport start(@NonNull final Reticulum reticulum) {

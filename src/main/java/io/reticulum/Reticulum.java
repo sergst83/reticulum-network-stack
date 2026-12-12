@@ -9,6 +9,7 @@ import io.reticulum.interfaces.discovery.InterfaceDiscovery;
 import io.reticulum.interfaces.local.LocalClientInterface;
 import io.reticulum.interfaces.local.LocalServerInterface;
 import io.reticulum.storage.Storage;
+import io.reticulum.storage.StorageOptions;
 import io.reticulum.utils.IdentityUtils;
 import io.reticulum.utils.InterfaceUtils;
 import io.reticulum.utils.Scheduler;
@@ -92,6 +93,12 @@ public class Reticulum implements ExitHandler {
     private Path storagePath;
     @Getter
     private Path resourcePath;
+    /**
+     * How the node store is opened. Fixed for the lifetime of the instance: the store is
+     * opened once in the {@link Transport} constructor and is a process-wide singleton.
+     */
+    @Getter
+    private final StorageOptions storageOptions;
 
     @Getter
     private boolean isConnectedToSharedInstance = false;
@@ -197,7 +204,7 @@ public class Reticulum implements ExitHandler {
      * @throws IOException if there were problems reading/writing files from/to filesystem.
      */
     public Reticulum(final String configDir) throws IOException {
-        this(configDir, true);
+        this(configDir, true, StorageOptions.defaults());
     }
 
     /**
@@ -215,6 +222,25 @@ public class Reticulum implements ExitHandler {
      * @throws IOException if there were problems reading/writing files from/to filesystem.
      */
     public Reticulum(final String configDir, final boolean installShutdownHook) throws IOException {
+        this(configDir, installShutdownHook, StorageOptions.defaults());
+    }
+
+    /**
+     * Initialises and starts a Reticulum instance with explicit storage options.
+     * <p>
+     * The options are used once, when {@link Transport} opens the node store during
+     * construction. Embedding applications pass an encryption key here (Android:
+     * Keystore) and may disable compression or crash recovery; {@code null} means
+     * {@link StorageOptions#defaults()}.
+     *
+     * @param configDir Full path to a Reticulum configuration directory.
+     * @param installShutdownHook whether to register a JVM shutdown hook.
+     * @param storageOptions how to open {@code storage/jreticulum.db}, or {@code null}.
+     * @throws IOException if there were problems reading/writing files from/to filesystem.
+     */
+    public Reticulum(final String configDir, final boolean installShutdownHook,
+                     final StorageOptions storageOptions) throws IOException {
+        this.storageOptions = isNull(storageOptions) ? StorageOptions.defaults() : storageOptions;
         initConfig(configDir);
         transport = Transport.start(this);
 
