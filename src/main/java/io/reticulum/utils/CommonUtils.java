@@ -1,6 +1,7 @@
 package io.reticulum.utils;
 
 import lombok.NoArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -9,6 +10,7 @@ import java.util.function.IntConsumer;
 import static lombok.AccessLevel.PRIVATE;
 import static org.apache.commons.lang3.BooleanUtils.isFalse;
 
+@Slf4j
 @NoArgsConstructor(access = PRIVATE)
 public final class CommonUtils {
 
@@ -27,6 +29,46 @@ public final class CommonUtils {
 
     /** Last-resort termination, bypassing shutdown hooks. */
     static volatile IntConsumer halter = code -> Runtime.getRuntime().halt(code);
+
+    /**
+     * Whether {@link #panic()} and {@link #exit()} actually terminate the process.
+     * <p>
+     * Embedding platforms where the host owns the process may forbid ending it. On
+     * Android the node runs inside a foreground service: killing the process from an
+     * interface thread would take the whole application down. Such hosts disable
+     * process termination and receive every request through
+     * {@link #setTerminationCallback(IntConsumer)} instead, so they can react in a
+     * platform-appropriate way (restart the service, surface an error, or ignore it).
+     */
+    private static volatile boolean terminateProcess = true;
+
+    /** Invoked with the requested exit code when process termination is disabled. */
+    private static volatile IntConsumer terminationCallback = code -> { };
+
+    /**
+     * Enables or disables actually ending the JVM from {@link #panic()} / {@link #exit()}.
+     * Disabling it is permanent for the process lifetime unless re-enabled.
+     *
+     * @param enabled {@code true} (default) to keep {@code System.exit()} behaviour.
+     */
+    public static void setProcessTerminationEnabled(final boolean enabled) {
+        terminateProcess = enabled;
+    }
+
+    /** @return whether {@link #panic()} / {@link #exit()} would end the JVM. */
+    public static boolean isProcessTerminationEnabled() {
+        return terminateProcess;
+    }
+
+    /**
+     * Registers the callback invoked instead of process termination when
+     * {@link #setProcessTerminationEnabled(boolean)} is off. {@code null} clears it.
+     *
+     * @param callback receives the requested exit code (255 for {@link #panic()}).
+     */
+    public static void setTerminationCallback(final IntConsumer callback) {
+        terminationCallback = callback == null ? code -> { } : callback;
+    }
 
     public static void panic() {
         terminate(255);
@@ -63,6 +105,18 @@ public final class CommonUtils {
      */
     private static void terminate(int code) {
         if (isFalse(TERMINATION_REQUESTED.compareAndSet(false, true))) {
+            return;
+        }
+
+        if (isFalse(terminateProcess)) {
+            // The host owns the process. Do not guess: report once and let it decide.
+            log.warn("Termination requested with code {}, but process termination is disabled; notifying host", code);
+            try {
+                terminationCallback.accept(code);
+            } catch (RuntimeException e) {
+                log.error("Termination callback failed", e);
+            }
+
             return;
         }
 

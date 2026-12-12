@@ -12,6 +12,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Termination must not block the thread that asks for it.
@@ -33,6 +34,8 @@ class CommonUtilsTerminationTest {
     void setUp() {
         savedTerminator = CommonUtils.terminator;
         savedHalter = CommonUtils.halter;
+        CommonUtils.setProcessTerminationEnabled(true);
+        CommonUtils.setTerminationCallback(null);
         CommonUtils.resetTerminationState();
     }
 
@@ -40,6 +43,8 @@ class CommonUtilsTerminationTest {
     void tearDown() {
         CommonUtils.terminator = savedTerminator;
         CommonUtils.halter = savedHalter;
+        CommonUtils.setProcessTerminationEnabled(true);
+        CommonUtils.setTerminationCallback(null);
         CommonUtils.resetTerminationState();
     }
 
@@ -117,5 +122,39 @@ class CommonUtilsTerminationTest {
         Thread.sleep(300);
 
         assertEquals(1, calls.get(), "exit must be attempted once, not per caller");
+    }
+
+    @Test
+    @DisplayName("embedded hosts disable process termination and receive a callback instead")
+    void disabledTerminationNotifiesTheHost() throws Exception {
+        var seen = new CountDownLatch(1);
+        var code = new AtomicInteger(-1);
+        CommonUtils.terminator = c -> fail("the JVM must not be asked to exit");
+        CommonUtils.setProcessTerminationEnabled(false);
+        CommonUtils.setTerminationCallback(c -> {
+            code.set(c);
+            seen.countDown();
+        });
+
+        CommonUtils.panic();
+
+        assertTrue(seen.await(5, TimeUnit.SECONDS), "host was not notified of the termination request");
+        assertEquals(255, code.get());
+        assertEquals(false, CommonUtils.isProcessTerminationEnabled());
+    }
+
+    @Test
+    @DisplayName("the host is notified once, no matter how many callers ask")
+    void disabledTerminationNotifiesTheHostOnce() throws Exception {
+        var calls = new AtomicInteger();
+        CommonUtils.setProcessTerminationEnabled(false);
+        CommonUtils.setTerminationCallback(c -> calls.incrementAndGet());
+
+        CommonUtils.exit();
+        CommonUtils.panic();
+        CommonUtils.exit();
+        Thread.sleep(300);
+
+        assertEquals(1, calls.get(), "host must be notified once, not per caller");
     }
 }

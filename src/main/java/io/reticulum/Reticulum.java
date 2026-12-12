@@ -72,6 +72,13 @@ import static org.apache.commons.lang3.SystemUtils.USER_HOME;
 public class Reticulum implements ExitHandler {
     private final Transport transport;
     private final AtomicBoolean exitHandlerRan = new AtomicBoolean(false);
+    /** Set once {@link #stop()} ran, so the teardown happens at most once. */
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
+    /**
+     * Registered JVM shutdown hook, kept so {@link #stop()} can remove it.
+     * {@code null} when the constructor was asked not to install one (Android).
+     */
+    private final Thread shutdownHook;
     /** Flag to prevent periodic jobs from starting during shutdown. */
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     /** Number of in-flight periodic jobs. */
@@ -190,6 +197,24 @@ public class Reticulum implements ExitHandler {
      * @throws IOException if there were problems reading/writing files from/to filesystem.
      */
     public Reticulum(final String configDir) throws IOException {
+        this(configDir, true);
+    }
+
+    /**
+     * Initialises and starts a Reticulum instance, optionally installing the JVM
+     * shutdown hook.
+     * <p>
+     * Hosts that manage the process lifecycle themselves pass {@code false} and tear
+     * the node down explicitly with {@link #stop()}. Android is such a host: the node
+     * lives in a foreground service, the process outlives the service, and relying on
+     * a shutdown hook would leave the node running after the service is stopped.
+     *
+     * @param configDir Full path to a Reticulum configuration directory.
+     * @param installShutdownHook whether to register a JVM shutdown hook that detaches
+     *                            interfaces and runs the exit handler.
+     * @throws IOException if there were problems reading/writing files from/to filesystem.
+     */
+    public Reticulum(final String configDir, final boolean installShutdownHook) throws IOException {
         initConfig(configDir);
         transport = Transport.start(this);
 
@@ -217,10 +242,15 @@ public class Reticulum implements ExitHandler {
 
         startInterfaceDiscovery();
 
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            transport.detachInterfaces();
-            this.exitHandler();
-        }));
+        if (installShutdownHook) {
+            shutdownHook = new Thread(() -> {
+                transport.detachInterfaces();
+                this.exitHandler();
+            }, "reticulum-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdownHook);
+        } else {
+            shutdownHook = null;
+        }
     }
 
     public Reticulum getInstance() {
@@ -252,11 +282,57 @@ public class Reticulum implements ExitHandler {
         transport.exitHandler();
         IdentityUtils.exitHandler();
 
+        // Stop the discovery loops explicitly. Both use daemon threads today, but a
+        // host that stops the node without ending the process (Android) must not leave
+        // them announcing or probing in the background.
+        if (nonNull(interfaceDiscovery)) {
+            interfaceDiscovery.stop();
+        }
+        var announcer = transport.getInterfaceAnnouncer();
+        if (nonNull(announcer)) {
+            announcer.stop();
+        }
+
         // Stop the shared scheduler last, after data has been persisted. This halts
         // Transport.jobs() and the periodic announce/persist work so the mesh stops
         // recovering once shutdown has begun (previously these kept running and the
         // node appeared to "keep building the mesh" during shutdown).
         Scheduler.shutdown();
+    }
+
+    /**
+     * Shuts the node down without terminating the JVM.
+     * <p>
+     * Detaches every interface (sending the link-close packets the reference
+     * implementation sends on teardown), persists transport state, stops interface
+     * discovery and the shared scheduler. Everything a host needs to release the node
+     * while keeping its process alive — the Android foreground service uses this.
+     * <p>
+     * Idempotent and safe to call from any thread. If a shutdown hook was installed it
+     * is removed first so the teardown does not run twice.
+     * <p>
+     * The node is a process-wide singleton: after {@code stop()} the same process must
+     * not create another {@code Reticulum} instance. A host that needs the mesh again
+     * has to restart the process.
+     */
+    public void stop() {
+        if (isFalse(stopped.compareAndSet(false, true))) {
+            return;
+        }
+
+        if (nonNull(shutdownHook)) {
+            try {
+                Runtime.getRuntime().removeShutdownHook(shutdownHook);
+            } catch (IllegalStateException e) {
+                // The JVM is already shutting down: the hook is running or about to.
+                // The exit handler is idempotent, so letting it run is harmless.
+                log.debug("JVM shutdown already in progress, cannot remove the shutdown hook");
+            }
+        }
+
+        transport.detachInterfaces();
+        exitHandler();
+        log.info("Reticulum instance stopped");
     }
 
     /**

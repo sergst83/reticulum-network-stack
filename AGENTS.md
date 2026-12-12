@@ -12,6 +12,16 @@ Single-module Maven library, Java 11 language level: a Java port of the Python R
 
 No checkstyle/spotless/PMD/typecheck plugin is configured. Do not invent lint commands. CI (`.github/workflows/maven-publish.yml`) runs only when a release is created; there is no push/PR test gate, so verify locally.
 
+`mvn test` needs JDK 17/21. On JDK 25 (JetBrains JBR) Mockito's inline mock maker cannot instrument `Link` and 78 tests error out with `Could not modify all classes` — that is the environment, not the code.
+
+## Embedding in a host process
+
+`new Reticulum(configDir)` installs a JVM shutdown hook that detaches interfaces and runs the exit handler. A host that owns the process lifecycle (Android foreground service) passes `new Reticulum(configDir, false)` and calls `stop()` instead: it removes the hook, detaches interfaces, persists transport state and stops interface discovery and the shared scheduler, without ending the process.
+
+`CommonUtils.setProcessTerminationEnabled(false)` plus `CommonUtils.setTerminationCallback(IntConsumer)` make `panic()` / `exit()` report the requested exit code to the host instead of calling `System.exit`. With the flag off, no code path ends the process (the direct `System.exit(255)` calls in the TCP/backbone clients were removed in favour of `panic()`).
+
+The node is a process-wide singleton: after `stop()` the same process must not create another `Reticulum` instance — restart the process instead.
+
 ## Protocol parity (most important domain rule)
 
 Protocol constants and timing formulas are pinned to the Python reference by parity tests (`ConstantParityTest`, `ResourceConstantParityTest`, `TransportTimeoutTest`, `ChannelTimingTest`, `TokenTest`, etc.). Changing a constant, header layout, timeout, or token format without matching Python RNS 1.6.2 breaks interoperability. Java often stores times in milliseconds where the reference uses seconds; the parity tests document the conversion.
