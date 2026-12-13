@@ -109,12 +109,26 @@ public final class Storage {
             synchronized (Storage.class) {
                 storage = STORAGE;
                 if (storage == null) {
+                    createDirectory(storagePath);
                     STORAGE = storage = new Storage(openOrRecover(storagePath.resolve(DB_NAME), effectiveOptions));
                 }
             }
         }
 
         return storage;
+    }
+
+    /**
+     * MVStore refuses to open a file in a directory that does not exist. The stack used
+     * to rely on {@code Reticulum} having created {@code storage/} beforehand; embedding
+     * hosts that open the store directly get the same guarantee here.
+     */
+    private static void createDirectory(Path storagePath) {
+        try {
+            Files.createDirectories(storagePath);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot create store directory " + storagePath, e);
+        }
     }
 
     /**
