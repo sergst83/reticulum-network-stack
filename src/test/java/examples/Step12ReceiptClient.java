@@ -123,26 +123,26 @@ public class Step12ReceiptClient {
             var packet = new Packet(link, payload);
             var receipt = packet.send();
 
-            if (receipt == null) {
+            if (receipt != null) {
+                // Attach delivery callback to observe SENT → DELIVERED transition
+                receipt.setDeliveryCallback(r -> {
+                    int count = deliveredCount.incrementAndGet();
+                    long rtt = r.getRtt();
+                    synchronized (rttValues) {
+                        rttValues.add(rtt);
+                    }
+                    report("receipt", "packet " + packetIndex + " DELIVERED rtt=" + rtt + "ms count=" + count);
+                    deliveredLatch.countDown();
+                });
+
+                // Attach timeout callback to detect failures
+                receipt.setTimeoutCallback(r -> {
+                    failedCount.incrementAndGet();
+                    report("receipt", "packet " + packetIndex + " FAILED/TIMEOUT status=" + r.getStatus());
+                });
+            } else {
                 fail("send", "packet " + i + " returned null receipt");
             }
-
-            // Attach delivery callback to observe SENT → DELIVERED transition
-            receipt.setDeliveryCallback(r -> {
-                int count = deliveredCount.incrementAndGet();
-                long rtt = r.getRtt();
-                synchronized (rttValues) {
-                    rttValues.add(rtt);
-                }
-                report("receipt", "packet " + packetIndex + " DELIVERED rtt=" + rtt + "ms count=" + count);
-                deliveredLatch.countDown();
-            });
-
-            // Attach timeout callback to detect failures
-            receipt.setTimeoutCallback(r -> {
-                failedCount.incrementAndGet();
-                report("receipt", "packet " + packetIndex + " FAILED/TIMEOUT status=" + r.getStatus());
-            });
         }
 
         // 5. Wait for all receipts to resolve
@@ -185,7 +185,9 @@ public class Step12ReceiptClient {
             byte[] payload = ("stability-" + i).getBytes();
             var packet = new Packet(link, payload);
             var receipt = packet.send();
-            receipt.setDeliveryCallback(r -> stabilityDelivered.incrementAndGet());
+            if (receipt != null) {
+                receipt.setDeliveryCallback(r -> stabilityDelivered.incrementAndGet());
+            }
             stabilityLatch.countDown();
         }
 

@@ -248,7 +248,16 @@ public class Link extends AbstractDestination {
             // stamping applies, the X25519 public key is generated such that it
             // satisfies the announced link cost over the material
             // destination_hash || sig_pub_bytes (RNS/Link.py:320-387).
-            this.sigPrv = new Ed25519PrivateKeyParameters(new SecureRandom());
+            /**
+     * Link constructor: the stamped link-request path (RNS/Link.py:320-387)
+     * mines an X25519 key whose public part satisfies the announced link
+     * cost over {@code destination_hash || sig_pub_bytes} synchronously on
+     * the constructing thread — the reference does the same at request time.
+     * Cost note for hosts: at the default 12.5 bits roughly 5.8k candidate
+     * keys are generated per link on this thread; the announce and path
+     * request stamps already run on the shared pool.
+     */
+    this.sigPrv = new Ed25519PrivateKeyParameters(new SecureRandom());
             this.sigPub = sigPrv.generatePublicKey();
             this.sigPubBytes = sigPub.getEncoded();
 
@@ -818,6 +827,31 @@ public class Link extends AbstractDestination {
         }
     }
 
+    /**
+     * Convert a wire RTT value to guarded milliseconds.
+     *
+     * <p>The Python reference sends RTT in seconds; Java nodes older than the
+     * 1.7.x compat release sent the already-milliseconds value straight on the
+     * wire. A value above {@link io.reticulum.constant.LinkConstant#RTT_SECONDS_CEIL}
+     * is implausible as seconds and is taken as milliseconds; anything at or
+     * below the ceiling is scaled from seconds. The result is floored by the
+     * locally measured RTT (so a garbage wire value can never shrink the
+     * estimate) and capped by {@link io.reticulum.constant.LinkConstant#RTT_MAX_MS}
+     * (so a corrupt wire value can never inflate request timeouts, the stale
+     * grace or the watchdog sleep). NaN and negative wire values fall through
+     * to the measured-Rtt floor.</p>
+     *
+     * @param wireSeconds  the RTT value received on the wire.
+     * @param measuredRtt the locally measured round-trip time, in milliseconds.
+     * @return the guarded RTT, in milliseconds.
+     */
+    static long guardRttMillis(float wireSeconds, long measuredRtt) {
+        long fromWire = wireSeconds > io.reticulum.constant.LinkConstant.RTT_SECONDS_CEIL
+                ? (long) wireSeconds
+                : Math.round(wireSeconds * 1000.0);
+        return Math.min(Math.max(measuredRtt, fromWire), io.reticulum.constant.LinkConstant.RTT_MAX_MS);
+    }
+
     public synchronized void rttPacket(Packet packet) {
         try {
             var measuredRtt = Duration.between(requestTime, Instant.now()).toMillis();
@@ -825,8 +859,7 @@ public class Link extends AbstractDestination {
             var plainText = decrypt(packet.getData());
             if (nonNull(plainText)) {
                 try (var unpacker = MessagePack.newDefaultUnpacker(plainText)) {
-                    // Python sends RTT in seconds, convert to milliseconds
-                    rtt = Math.max(measuredRtt, (long) (unpacker.unpackFloat() * 1000));
+                    rtt = guardRttMillis(unpacker.unpackFloat(), measuredRtt);
                 }
 
                 this.status = ACTIVE;
@@ -1137,8 +1170,15 @@ public class Link extends AbstractDestination {
                             break;
                         case STALE:
                             // Python: sends LINKCLOSE before transitioning to CLOSED
-                            var teardownPacket = new Packet(this, this.linkId, LINKCLOSE);
-                            teardownPacket.send();
+                            try {
+                                var teardownPacket = new Packet(this, this.linkId, LINKCLOSE);
+                                teardownPacket.send();
+                            } catch (RuntimeException e) {
+                                // The watchdog must not die here: whatever the send did, the link is
+                                // timed out — leave STALE (below) only after the CLOSED transition,
+                                // otherwise Channel.shutdown() never runs and the link hangs forever.
+                                log.error("Watchdog: teardown packet send failed for {}; forcing CLOSED", this, e);
+                            }
                             this.hadOutbound();
                             sleepTime = 1;
                             status = CLOSED;
