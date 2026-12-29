@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import static java.util.Objects.isNull;
 import static java.util.Objects.nonNull;
 import static java.util.function.Function.identity;
 import static org.apache.commons.lang3.BooleanUtils.isFalse;
@@ -86,17 +87,48 @@ public final class Storage {
     }
 
     public static Storage init(@NonNull final Path storagePath) {
+        return init(storagePath, StorageOptions.defaults());
+    }
+
+    /**
+     * Opens the node store with the given options.
+     * <p>
+     * Options only apply when the store is opened for the first time. A repeated call
+     * returns the existing singleton and ignores them: the node is a process-wide
+     * instance and MVStore holds a file lock (AGENTS.md, "one node per process").
+     *
+     * @param storagePath directory that holds {@value #DB_NAME}
+     * @param options     encryption/recovery/compression settings; {@code null} means
+     *                    {@link StorageOptions#defaults()} (mocked/embedded owners)
+     * @return the process-wide store
+     */
+    public static Storage init(@NonNull final Path storagePath, final StorageOptions options) {
+        var effectiveOptions = isNull(options) ? StorageOptions.defaults() : options;
         Storage storage = STORAGE;
         if (storage == null) {
             synchronized (Storage.class) {
                 storage = STORAGE;
                 if (storage == null) {
-                    STORAGE = storage = new Storage(openOrRecover(storagePath.resolve(DB_NAME)));
+                    createDirectory(storagePath);
+                    STORAGE = storage = new Storage(openOrRecover(storagePath.resolve(DB_NAME), effectiveOptions));
                 }
             }
         }
 
         return storage;
+    }
+
+    /**
+     * MVStore refuses to open a file in a directory that does not exist. The stack used
+     * to rely on {@code Reticulum} having created {@code storage/} beforehand; embedding
+     * hosts that open the store directly get the same guarantee here.
+     */
+    private static void createDirectory(Path storagePath) {
+        try {
+            Files.createDirectories(storagePath);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot create store directory " + storagePath, e);
+        }
     }
 
     /**
@@ -106,30 +138,42 @@ public final class Storage {
      * it is rebuilt at runtime; only the transport identity is regenerated. Previously the
      * exception escaped the Reticulum constructor and the node ran without the mesh until
      * someone deleted the file by hand.
+     * <p>
+     * A store encrypted with a key the caller no longer has fails the same way: it cannot
+     * be read, so it is quarantined and replaced. That is the documented recovery for a
+     * lost Keystore key (ADR 0001) — one error line, then the node starts empty.
      */
     static Nitrite openOrRecover(Path dbFile) {
+        return openOrRecover(dbFile, StorageOptions.defaults());
+    }
+
+    static Nitrite openOrRecover(Path dbFile, StorageOptions options) {
         Nitrite db = null;
         try {
-            db = open(dbFile);
+            db = open(dbFile, options);
             readAll(db);
             return db;
         } catch (RuntimeException | AssertionError e) {
             if (isFalse(isStoreCorruption(e))) {
                 throw e;
             }
-            log.error("{} is corrupt ({}); moving it aside and starting with an empty store",
+            log.error("{} is corrupt or cannot be decrypted ({}); moving it aside and starting with an empty store",
                     dbFile, e.getMessage());
             closeQuietly(db);
             quarantine(dbFile);
-            return open(dbFile);
+            return open(dbFile, options);
         }
     }
 
-    private static Nitrite open(Path dbFile) {
-        var storeModule = MVStoreModule.withConfig()
+    private static Nitrite open(Path dbFile, StorageOptions options) {
+        var config = MVStoreModule.withConfig()
                 .filePath(dbFile.toString())
-                .compress(true)
-                .build();
+                .compress(options.isCompress())
+                .recoveryMode(options.isRecoveryMode());
+        if (options.hasEncryption()) {
+            config.encryptionKey(options.getEncryptionKey());
+        }
+        var storeModule = config.build();
 
         var documentMapper = new SimpleNitriteMapper();
         documentMapper.registerEntityConverter(new TransportIdentityConverter());
@@ -251,6 +295,8 @@ public final class Storage {
      * {@code toMap} then threw {@code IllegalStateException: Duplicate key}, aborting the
      * whole {@code Reticulum} constructor. Duplicates are now tolerated: the newest
      * entry (by timestamp) wins and a warning is logged.
+     *
+     * @return map of destination hash to {@link DestinationData}, newest entry per hash wins
      */
     public Map<String, DestinationData> loadKnownDestinations() {
         var all = db.getRepository(new DestinationDataDecorator()).find().toList();

@@ -329,12 +329,18 @@ public class AutoInterface extends AbstractConnectionInterface implements AutoIn
 
     @Override
     public void processOutgoing(byte[] data) {
-        for (InetAddress peerAddress : peers.keySet()) {
-            try (var socket = new DatagramSocket()) {
-                socket.send(new DatagramPacket(data, data.length, peerAddress, dataPort));
-            } catch (IOException e) {
-                log.error("Could not transmit on {}.", this, e);
+        // Use a single shared DatagramSocket for all outgoing sends to avoid
+        // exhausting ephemeral port ranges (previously created one socket per peer).
+        try (var socket = new DatagramSocket()) {
+            for (InetAddress peerAddress : peers.keySet()) {
+                try {
+                    socket.send(new DatagramPacket(data, data.length, peerAddress, dataPort));
+                } catch (IOException e) {
+                    log.error("Could not transmit to {} on {}.", peerAddress, this, e);
+                }
             }
+        } catch (IOException e) {
+            log.error("Could not create outgoing socket on {}.", this, e);
         }
 
         txb.updateAndGet(previous -> previous.add(BigInteger.valueOf(data.length)));

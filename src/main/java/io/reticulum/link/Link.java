@@ -4,6 +4,7 @@ import io.reticulum.Reticulum;
 import io.reticulum.Transport;
 import io.reticulum.channel.Channel;
 import io.reticulum.channel.LinkChannelOutlet;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.cryptography.Token;
 import io.reticulum.destination.AbstractDestination;
 import io.reticulum.destination.Destination;
@@ -11,6 +12,7 @@ import io.reticulum.destination.DestinationType;
 import io.reticulum.destination.Request;
 import io.reticulum.destination.Response;
 import io.reticulum.identity.Identity;
+import io.reticulum.identity.IdentityKnownDestination;
 import io.reticulum.interfaces.ConnectionInterface;
 import io.reticulum.packet.Packet;
 import io.reticulum.packet.PacketContextType;
@@ -78,6 +80,9 @@ import static io.reticulum.constant.IdentityConstant.TOKEN_OVERHEAD;
 import static io.reticulum.constant.ReticulumConstant.HEADER_MINSIZE;
 import static io.reticulum.constant.ReticulumConstant.IFAC_MIN_SIZE;
 import static io.reticulum.constant.ReticulumConstant.MTU;
+import static io.reticulum.constant.TransportConstant.ALWAYS_STAMP_LRS;
+import static io.reticulum.constant.TransportConstant.LR_COST;
+import static io.reticulum.constant.TransportConstant.STAMP_LRS;
 import static io.reticulum.constant.ResourceConstant.HASHMAP_IS_EXHAUSTED;
 import static io.reticulum.constant.ResourceConstant.MAPHASH_LEN;
 import static io.reticulum.constant.ResourceConstant.RESPONSE_MAX_GRACE_TIME;
@@ -224,27 +229,61 @@ public class Link extends AbstractDestination {
     @SneakyThrows
     private void init() {
         this.lastInbound = Instant.now();
+        this.lastData = Instant.EPOCH;
         if (nonNull(destination) && destination.getType() != SINGLE) {
             throw new IllegalArgumentException("Links can only be established to the SINGLE destination type");
         }
         if (isNull(this.destination)) {
             this.initiator = false;
-            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
             this.sigPrv = owner.getIdentity().getSigPrv();
+            this.sigPub = sigPrv.generatePublicKey();
+            this.sigPubBytes = sigPub.getEncoded();
+            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
         } else {
             this.initiator = true;
             this.expectedHops = Transport.getInstance().hopsTo(destination.getHash());
             this.establishmentTimeout = Transport.getInstance().firstHopTimeout(destination.getHash())
                     + ESTABLISHMENT_TIMEOUT_PER_HOP * Math.max(1, Transport.getInstance().hopsTo(destination.getHash()));
-            this.prv = new X25519PrivateKeyParameters(new SecureRandom());
-            this.sigPrv = new Ed25519PrivateKeyParameters(new SecureRandom());
+
+            // A fresh signing key is generated per link request. When link request
+            // stamping applies, the X25519 public key is generated such that it
+            // satisfies the announced link cost over the material
+            // destination_hash || sig_pub_bytes (RNS/Link.py:320-387).
+            /**
+     * Link constructor: the stamped link-request path (RNS/Link.py:320-387)
+     * mines an X25519 key whose public part satisfies the announced link
+     * cost over {@code destination_hash || sig_pub_bytes} synchronously on
+     * the constructing thread — the reference does the same at request time.
+     * Cost note for hosts: at the default 12.5 bits roughly 5.8k candidate
+     * keys are generated per link on this thread; the announce and path
+     * request stamps already run on the shared pool.
+     */
+    this.sigPrv = new Ed25519PrivateKeyParameters(new SecureRandom());
+            this.sigPub = sigPrv.generatePublicKey();
+            this.sigPubBytes = sigPub.getEncoded();
+
+            var recalledCost = IdentityKnownDestination.recallLinkCost(destination.getHash());
+            double linkCost = nonNull(recalledCost)
+                    ? recalledCost
+                    : (ALWAYS_STAMP_LRS ? LR_COST : 0.0);
+
+            if (STAMP_LRS && linkCost > 0) {
+                var stampMaterial = concatArrays(destination.getHash(), sigPubBytes);
+                var stampedKey = Stamp.generateStampedKey(stampMaterial, linkCost);
+                if (isNull(stampedKey)) {
+                    throw new IllegalStateException("Could not generate link request stamp for "
+                            + Hex.encodeHexString(destination.getHash()));
+                }
+                this.prv = new X25519PrivateKeyParameters(stampedKey.privateBytes, 0);
+                log.debug("Generated stamped link request key with value {} for {}",
+                        stampedKey.value, Hex.encodeHexString(destination.getHash()));
+            } else {
+                this.prv = new X25519PrivateKeyParameters(new SecureRandom());
+            }
         }
 
         this.pub = prv.generatePublicKey();
         this.pubBytes = pub.getEncoded();
-
-        this.sigPub = sigPrv.generatePublicKey();
-        this.sigPubBytes = sigPub.getEncoded();
 
         if (isNull(peerPubBytes)) {
             this.peerPub = null;
@@ -436,6 +475,7 @@ public class Link extends AbstractDestination {
         if (!ENABLED_MODES.contains(mode)) {
             throw new IllegalArgumentException("Requested link mode " + modeDescription(mode) + " not enabled");
         }
+        // Python: signalling_value = (mtu & MTU_BYTEMASK) + (((mode<<5) & MODE_BYTEMASK)<<16)
         int value = (mtu & MTU_BYTEMASK) | (((mode << 5) & MODE_BYTEMASK) << 16);
         return new byte[]{(byte) (value >> 16), (byte) (value >> 8), (byte) value};
     }
@@ -530,7 +570,8 @@ public class Link extends AbstractDestination {
      */
     public static int modeFromLrPacket(byte[] data) {
         if (getLength(data) > ECPUBSIZE) {
-            return (data[ECPUBSIZE] & 0xFF) >> 5;
+            // Python: (packet.data[ECPUBSIZE] & MODE_BYTEMASK) >> 5
+            return (data[ECPUBSIZE] & MODE_BYTEMASK) >> 5;
         }
         return MODE_DEFAULT;
     }
@@ -623,7 +664,8 @@ public class Link extends AbstractDestination {
                         }
 
                         try (var packer = MessagePack.newDefaultBufferPacker()) {
-                            packer.packFloat((float) this.rtt);
+                            // Python sends RTT in seconds, Java stores in milliseconds
+                            packer.packFloat((float) (this.rtt / 1000.0f));
 
                             var rttData = packer.toByteArray();
                             var rttPacket = new Packet(this, rttData, LRRTT);
@@ -640,9 +682,14 @@ public class Link extends AbstractDestination {
                     }
                 }
             }
-        } catch (Exception e) {
+        } catch (IllegalStateException e) {
+            // Expected: protocol violations (invalid mode, invalid state, signature mismatch)
             status = CLOSED;
-            log.error("An error ocurred while validating link request proof on {}", this, e);
+            log.error("Link {} validation failed (protocol error): {}", this, e.getMessage());
+        } catch (Exception e) {
+            // Unexpected: fail closed without crashing the transport path.
+            status = CLOSED;
+            log.error("Link {} validation failed with unexpected error", this, e);
         }
     }
 
@@ -781,6 +828,54 @@ public class Link extends AbstractDestination {
         }
     }
 
+    /**
+     * Convert a wire RTT value to guarded milliseconds.
+     *
+     * <p>The wire value is ambiguous: Python and current Java send RTT in
+     * seconds, Java nodes older than the 1.7.x compat release sent the value
+     * already in milliseconds. A value above {@link io.reticulum.constant.LinkConstant#RTT_SECONDS_CEIL} is
+     * implausible as seconds and is taken as milliseconds; anything at or below
+     * the ceiling is disambiguated against the locally measured RTT (also
+     * milliseconds) by picking the interpretation closest to it. This is what
+     * lets an older Java sender on a fast link (30 ms arrives as the wire
+     * value 30) be recognised as 30 ms instead of 30 seconds.
+     * The result is floored by the locally measured RTT (so a garbage wire
+     * value can never shrink the estimate) and capped by
+     * {@link io.reticulum.constant.LinkConstant#RTT_MAX_MS} (so a corrupt wire value can never inflate request
+     * timeouts, the stale grace or the watchdog sleep). NaN and negative wire
+     * values fall through to the measured-Rtt floor.</p>
+     *
+     * @param wireSeconds  the RTT value received on the wire.
+     * @param measuredRtt the locally measured round-trip time, in milliseconds.
+     * @return the guarded RTT, in milliseconds.
+     */
+    static long guardRttMillis(float wireSeconds, long measuredRtt) {
+        // The wire value is ambiguous: Python and current Java send RTT in
+        // seconds, Java nodes older than the 1.7.x compat release sent the
+        // already-milliseconds value straight on the wire. A value above
+        // RTT_SECONDS_CEIL is implausible as seconds and is taken as
+        // milliseconds; anything at or below the ceiling is disambiguated
+        // against the locally measured RTT (also milliseconds) so that an
+        // older Java sender with a fast link (e.g. 30 ms arrives as 30) is no
+        // longer misread as 30 seconds. NaN and negative wire values fall
+        // through to the measured-Rtt floor.
+        long fromWire;
+        if (Float.isNaN(wireSeconds) || wireSeconds <= 0) {
+            fromWire = Long.MIN_VALUE;
+        } else if (wireSeconds > io.reticulum.constant.LinkConstant.RTT_SECONDS_CEIL) {
+            fromWire = (long) wireSeconds;
+        } else {
+            long asSeconds = Math.round(wireSeconds * 1000.0);
+            long asMillis = Math.round(wireSeconds);
+            if (Math.abs(asMillis - measuredRtt) <= Math.abs(asSeconds - measuredRtt)) {
+                fromWire = asMillis;
+            } else {
+                fromWire = asSeconds;
+            }
+        }
+        return Math.min(Math.max(measuredRtt, fromWire), io.reticulum.constant.LinkConstant.RTT_MAX_MS);
+    }
+
     public synchronized void rttPacket(Packet packet) {
         try {
             var measuredRtt = Duration.between(requestTime, Instant.now()).toMillis();
@@ -788,7 +883,7 @@ public class Link extends AbstractDestination {
             var plainText = decrypt(packet.getData());
             if (nonNull(plainText)) {
                 try (var unpacker = MessagePack.newDefaultUnpacker(plainText)) {
-                    rtt = Math.max(measuredRtt, (long) unpacker.unpackFloat());
+                    rtt = guardRttMillis(unpacker.unpackFloat(), measuredRtt);
                 }
 
                 this.status = ACTIVE;
@@ -910,7 +1005,18 @@ public class Link extends AbstractDestination {
     }
 
     private synchronized void hadOutbound() {
+        hadOutbound(false);
+    }
+
+    private synchronized void hadOutbound(boolean keepalive) {
         this.lastOutbound = Instant.now();
+        // Python mirrors this: only non-keepalive outbound traffic advances the
+        // payload timer (RNS/Link.py had_outbound). Keepalive packets must not make
+        // noDataFor() report "data seen", otherwise an idle link exchanging only
+        // keepalives masks the absence of payload data.
+        if (!keepalive) {
+            this.lastData = this.lastOutbound;
+        }
     }
 
     /**
@@ -1087,7 +1193,7 @@ public class Link extends AbstractDestination {
                                 }
 
                                 if (now.compareTo(time.plusSeconds(staleTime)) >= 0) {
-                                    sleepTime =  + Duration.ofSeconds(STALE_GRACE).plusMillis(this.rtt * this.keepaliveTimeoutFactor).toMillis();
+                                    sleepTime = Duration.ofSeconds(STALE_GRACE).plusMillis(this.rtt * this.keepaliveTimeoutFactor).toMillis();
                                     status = STALE;
                                 } else {
                                     sleepTime = Duration.ofSeconds(keepalive).toMillis();
@@ -1098,6 +1204,17 @@ public class Link extends AbstractDestination {
                             log.info("link status: {}", this.status);
                             break;
                         case STALE:
+                            // Python: sends LINKCLOSE before transitioning to CLOSED
+                            try {
+                                var teardownPacket = new Packet(this, this.linkId, LINKCLOSE);
+                                teardownPacket.send();
+                            } catch (RuntimeException e) {
+                                // The watchdog must not die here: whatever the send did, the link is
+                                // timed out — leave STALE (below) only after the CLOSED transition,
+                                // otherwise Channel.shutdown() never runs and the link hangs forever.
+                                log.error("Watchdog: teardown packet send failed for {}; forcing CLOSED", this, e);
+                            }
+                            this.hadOutbound();
                             sleepTime = 1;
                             status = CLOSED;
                             teardownReason = TIMEOUT;
@@ -1138,7 +1255,7 @@ public class Link extends AbstractDestination {
     private void sendKeepalive() {
         var keepalivePacket = new Packet(this, new byte[]{(byte) 0xFF}, PacketContextType.KEEPALIVE);
         keepalivePacket.send();
-        this.hadOutbound();
+        this.hadOutbound(true);
     }
 
     private void handleRequest(byte[] requestId, @NonNull UnpackedRequest uppackedRequest) throws IOException {
@@ -1350,6 +1467,13 @@ public class Link extends AbstractDestination {
                 // watchdog's keepalive/staleness logic and getLastInbound() were both blind to
                 // actual traffic. Mirrors Python RNS Link.receive() (self.last_inbound = now).
                 lastInbound = Instant.now();
+                // The payload timer tracks the last time non-keepalive data was seen on the
+                // link. Python only advances last_data when packet.context != KEEPALIVE
+                // (RNS/Link.py receive); keepalive packets must not reset it, so an idle
+                // link exchanging only keepalives keeps reporting a growing noDataFor().
+                if (packet.getContext() != PacketContextType.KEEPALIVE) {
+                    lastData = Instant.now();
+                }
                 rx = rx.add(ONE);
                 rxBytes = rxBytes.add(BigInteger.valueOf(packet.getData().length));
                 if (status == STALE) {
@@ -1561,11 +1685,24 @@ public class Link extends AbstractDestination {
                                 }
                             }
                         }
+                    } else if (packet.getContext() == PacketContextType.RESOURCE_RCL) {
+                        // Receiver cancelled the resource — reject outgoing resource
+                        var plaintext = decrypt(packet.getData());
+                        if (nonNull(plaintext)) {
+                            updatePhyStats(packet);
+                            var resourceHash = subarray(plaintext, 0, HASHLENGTH / 8);
+                            for (Resource resource : outgoingResources) {
+                                if (Arrays.equals(resourceHash, resource.getHash())) {
+                                    resource._rejected();
+                                }
+                            }
+                        }
                     } else if (packet.getContext() == PacketContextType.KEEPALIVE) {
+                        // Python: responder sends 0xFE in reply to initiator's 0xFF
                         if (isFalse(initiator) && Arrays.equals(packet.getData(), new byte[] {(byte) 0xFF})) {
-                            var keepalivePacket = new Packet(this, new byte[] {(byte) 0xFF}, PacketContextType.KEEPALIVE);
+                            var keepalivePacket = new Packet(this, new byte[] {(byte) 0xFE}, PacketContextType.KEEPALIVE);
                             keepalivePacket.send();
-                            this.hadOutbound();
+                            this.hadOutbound(true);
                         }
                     }
                     // TODO: find the most efficient way to allow multiple

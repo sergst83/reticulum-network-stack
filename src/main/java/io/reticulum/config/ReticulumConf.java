@@ -3,6 +3,7 @@ package io.reticulum.config;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.List;
+import java.util.Map;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -139,4 +140,8 @@ public class ReticulumConf {
     /** Gravity applied to auto-connected discovered interfaces. */
     @JsonProperty("autoconnect_interface_gravity")
     private Integer autoconnectInterfaceGravity;
+
+    /** Raw nested {@code stamps:} block under {@code reticulum:}, or {@code null} when absent. */
+    @JsonProperty("stamps")
+    private Map<String, Object> stamps;
 }

@@ -27,6 +27,23 @@ public class LinkConstant {
     public static final int STALE_FACTOR = 2;
     public static final int STALE_TIME = STALE_FACTOR * KEEPALIVE;
 
+    /**
+     * A wire RTT above this many seconds is not a plausible round-trip: live links
+     * measure well under a minute. Java nodes older than the 1.7.x compat release
+     * sent RTT in milliseconds, so a value this large arrived already in
+     * milliseconds and must not be multiplied by a thousand again. Values at or
+     * below the ceiling are treated as the seconds the Python reference sends.
+     */
+    public static final int RTT_SECONDS_CEIL = 60;
+
+    /**
+     * Hard ceiling (milliseconds) on a stored round-trip time. A corrupted wire
+     * value, or a milliseconds value that slipped past the ceiling, must not be
+     * allowed to inflate request timeouts, the stale grace period or the
+     * watchdog sleep. Ten minutes covers any real link and bounds the damage.
+     */
+    public static final long RTT_MAX_MS = 10L * 60 * 1000;
+
     public static final int ECPUBSIZE = 32 + 32;
     public static final int KEYSIZE = 32;
 

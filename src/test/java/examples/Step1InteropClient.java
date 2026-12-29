@@ -42,7 +42,7 @@ public class Step1InteropClient {
     private static final String PROBE_TEXT = "aes256 interop probe";
     private static final String EXPECTED_REPLY = "I received \"" + PROBE_TEXT + "\" over the link";
 
-    private static final long PATH_TIMEOUT_MS = 30_000;
+    private static final long PATH_TIMEOUT_MS = LiveTestTimeout.pathTimeoutMs();
     private static final long LINK_TIMEOUT_S = 30;
     private static final long REPLY_TIMEOUT_S = 30;
 

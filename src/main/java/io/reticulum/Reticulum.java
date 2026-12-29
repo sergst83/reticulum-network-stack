@@ -1,7 +1,10 @@
 package io.reticulum;
 
 import io.reticulum.config.ConfigObj;
+import io.reticulum.constant.TransportConstant;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.interfaces.AbstractConnectionInterface;
+import io.reticulum.stamp.StampConfig;
 import io.reticulum.interfaces.ConnectionInterface;
 import io.reticulum.interfaces.InterfaceMode;
 import io.reticulum.interfaces.discovery.InterfaceAnnouncer;
@@ -9,6 +12,7 @@ import io.reticulum.interfaces.discovery.InterfaceDiscovery;
 import io.reticulum.interfaces.local.LocalClientInterface;
 import io.reticulum.interfaces.local.LocalServerInterface;
 import io.reticulum.storage.Storage;
+import io.reticulum.storage.StorageOptions;
 import io.reticulum.utils.IdentityUtils;
 import io.reticulum.utils.InterfaceUtils;
 import io.reticulum.utils.Scheduler;
@@ -24,8 +28,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static io.reticulum.constant.ReticulumConstant.*;
@@ -70,6 +77,30 @@ import static org.apache.commons.lang3.SystemUtils.USER_HOME;
 public class Reticulum implements ExitHandler {
     private final Transport transport;
     private final AtomicBoolean exitHandlerRan = new AtomicBoolean(false);
+    /** Set once {@link #stop()} ran, so the teardown happens at most once. */
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
+    /**
+     * Registered JVM shutdown hook, kept so {@link #stop()} can remove it.
+     * {@code null} when the constructor was asked not to install one (Android).
+     */
+    private final Thread shutdownHook;
+    /** Flag to prevent periodic jobs from starting during shutdown. */
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
+    /** Number of in-flight periodic jobs. */
+    private final AtomicInteger inFlightJobs = new AtomicInteger(0);
+    /** Monitor used to wait for in-flight periodic jobs during shutdown. */
+    private final Object periodicJobsMonitor = new Object();
+
+    /**
+     * How long {@link #exitHandler()} waits for in-flight periodic jobs before
+     * it persists. Hosts that own the process lifecycle (Android foreground
+     * service, Qortal) budget their own shutdown timeout around this wait:
+     * a write here that outlives the host's budget loses the final persist.
+     * One second covers a scheduler slot; long jobs are skipped anyway once
+     * {@code shuttingDown} is set, so the wait only absorbs a job that
+     * started just before the flag flipped.
+     */
+    private static final long SHUTDOWN_PERIODIC_WAIT_MS = 1_000L;
 
     private ConfigObj config;
     private Path configPath;
@@ -77,6 +108,12 @@ public class Reticulum implements ExitHandler {
     private Path storagePath;
     @Getter
     private Path resourcePath;
+    /**
+     * How the node store is opened. Fixed for the lifetime of the instance: the store is
+     * opened once in the {@link Transport} constructor and is a process-wide singleton.
+     */
+    @Getter
+    private final StorageOptions storageOptions;
 
     @Getter
     private boolean isConnectedToSharedInstance = false;
@@ -182,6 +219,43 @@ public class Reticulum implements ExitHandler {
      * @throws IOException if there were problems reading/writing files from/to filesystem.
      */
     public Reticulum(final String configDir) throws IOException {
+        this(configDir, true, StorageOptions.defaults());
+    }
+
+    /**
+     * Initialises and starts a Reticulum instance, optionally installing the JVM
+     * shutdown hook.
+     * <p>
+     * Hosts that manage the process lifecycle themselves pass {@code false} and tear
+     * the node down explicitly with {@link #stop()}. Android is such a host: the node
+     * lives in a foreground service, the process outlives the service, and relying on
+     * a shutdown hook would leave the node running after the service is stopped.
+     *
+     * @param configDir Full path to a Reticulum configuration directory.
+     * @param installShutdownHook whether to register a JVM shutdown hook that detaches
+     *                            interfaces and runs the exit handler.
+     * @throws IOException if there were problems reading/writing files from/to filesystem.
+     */
+    public Reticulum(final String configDir, final boolean installShutdownHook) throws IOException {
+        this(configDir, installShutdownHook, StorageOptions.defaults());
+    }
+
+    /**
+     * Initialises and starts a Reticulum instance with explicit storage options.
+     * <p>
+     * The options are used once, when {@link Transport} opens the node store during
+     * construction. Embedding applications pass an encryption key here (Android:
+     * Keystore) and may disable compression or crash recovery; {@code null} means
+     * {@link StorageOptions#defaults()}.
+     *
+     * @param configDir Full path to a Reticulum configuration directory.
+     * @param installShutdownHook whether to register a JVM shutdown hook.
+     * @param storageOptions how to open {@code storage/jreticulum.db}, or {@code null}.
+     * @throws IOException if there were problems reading/writing files from/to filesystem.
+     */
+    public Reticulum(final String configDir, final boolean installShutdownHook,
+                     final StorageOptions storageOptions) throws IOException {
+        this.storageOptions = isNull(storageOptions) ? StorageOptions.defaults() : storageOptions;
         initConfig(configDir);
         transport = Transport.start(this);
 
@@ -209,10 +283,15 @@ public class Reticulum implements ExitHandler {
 
         startInterfaceDiscovery();
 
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            transport.detachInterfaces();
-            this.exitHandler();
-        }));
+        if (installShutdownHook) {
+            shutdownHook = new Thread(() -> {
+                transport.detachInterfaces();
+                this.exitHandler();
+            }, "reticulum-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdownHook);
+        } else {
+            shutdownHook = null;
+        }
     }
 
     public Reticulum getInstance() {
@@ -231,13 +310,162 @@ public class Reticulum implements ExitHandler {
         if (!exitHandlerRan.compareAndSet(false, true)) {
             return;
         }
+        // Signal that shutdown is in progress — periodic jobs will skip new executions.
+        synchronized (periodicJobsMonitor) {
+            shuttingDown.set(true);
+        }
+
+        // Wait for any in-flight periodic jobs to complete (up to SHUTDOWN_PERIODIC_WAIT_MS).
+        // This prevents race conditions where a periodic persistData/cleanCaches
+        // job is writing to storage at the same time as the exit handler; a host
+        // with its own shutdown budget (Qortal waits seconds, not forever) must
+        // not lose the final persist to a long graceful wait.
+        waitForPeriodicJobs(SHUTDOWN_PERIODIC_WAIT_MS);
+
         transport.exitHandler();
         IdentityUtils.exitHandler();
+
+        // Stop the discovery loops explicitly. Both use daemon threads today, but a
+        // host that stops the node without ending the process (Android) must not leave
+        // them announcing or probing in the background.
+        if (nonNull(interfaceDiscovery)) {
+            interfaceDiscovery.stop();
+        }
+        var announcer = transport.getInterfaceAnnouncer();
+        if (nonNull(announcer)) {
+            announcer.stop();
+        }
+
         // Stop the shared scheduler last, after data has been persisted. This halts
         // Transport.jobs() and the periodic announce/persist work so the mesh stops
         // recovering once shutdown has begun (previously these kept running and the
         // node appeared to "keep building the mesh" during shutdown).
         Scheduler.shutdown();
+        // Drop the shared stamp-mining pool: its threads are daemons but an
+        // orderly exit still drains them instead of relying on process death.
+        Stamp.shutdownExecutor();
+    }
+
+    /**
+     * Resolve the runtime stamp policy once, after the config file is loaded.
+     *
+     * <p>Precedence, exactly one pass, first wins: the compat escape hatch
+     * ({@code RNS_STAMP_COMPAT} / {@code reticulum.stamp.compat} non-zero
+     * switches generation and enforcement off together); then per-key system
+     * properties ({@code reticulum.stamps.enable-stamps},
+     * {@code reticulum.stamps.enforce-stamps},
+     * {@code reticulum.stamps.stamp-destinations},
+     * {@code reticulum.stamps.stamp-path-requests},
+     * {@code reticulum.stamps.lr-enforce-stamps}); then the {@code stamps:}
+     * map of the YAML config (keys in {@code reticulum.default.yml}); then
+     * this release's defaults — generate stamps, do not enforce, so mixed
+     * 1.7.x / 1.6.x / Python-1.5.5 deployments keep talking while every node
+     * gets a generator. Stock 1.6.2 behaviour is one config line away.
+     * The level knob never touches the booleans.
+     *
+     * <p>Idempotent: the first call wins, later calls are no-ops. Test code
+     * re-arms via {@link StampConfig#resetForTest()}.
+     */
+    private static void initializeStampConfig(ConfigObj config) {
+        StampConfig.resolve(stampMapFrom(config));
+        TransportConstant.applyStampConfig();
+    }
+
+    /**
+     * Resolves the {@code stamps:} map from either placement the config file
+     * uses: a top-level {@code stamps:} block (the config object's primary
+     * field) or a {@code stamps:} block nested under {@code reticulum:}
+     * (the placement the documented sample configs and livetest step 17 use).
+     *
+     * @return the resolved map, or {@code null} when neither placement provides one.
+     */
+    public static Map<String, Object> stampMapFrom(ConfigObj config) {
+        if (isNull(config)) {
+            return null;
+        }
+        Map<String, Object> yamlStamps = config.getStamps();
+        if (MapUtils.isEmpty(yamlStamps) && nonNull(config.getReticulum())) {
+            yamlStamps = config.getReticulum().getStamps();
+        }
+        return yamlStamps;
+    }
+
+    /**
+     * Shuts the node down without terminating the JVM.
+     * <p>
+     * Detaches every interface (sending the link-close packets the reference
+     * implementation sends on teardown), persists transport state, stops interface
+     * discovery and the shared scheduler. Everything a host needs to release the node
+     * while keeping its process alive — the Android foreground service uses this.
+     * <p>
+     * Idempotent and safe to call from any thread. If a shutdown hook was installed it
+     * is removed first so the teardown does not run twice.
+     * <p>
+     * The node is a process-wide singleton: after {@code stop()} the same process must
+     * not create another {@code Reticulum} instance. A host that needs the mesh again
+     * has to restart the process.
+     */
+    public void stop() {
+        if (isFalse(stopped.compareAndSet(false, true))) {
+            return;
+        }
+
+        if (nonNull(shutdownHook)) {
+            try {
+                Runtime.getRuntime().removeShutdownHook(shutdownHook);
+            } catch (IllegalStateException e) {
+                // The JVM is already shutting down: the hook is running or about to.
+                // The exit handler is idempotent, so letting it run is harmless.
+                log.debug("JVM shutdown already in progress, cannot remove the shutdown hook");
+            }
+        }
+
+        transport.detachInterfaces();
+        exitHandler();
+        log.info("Reticulum instance stopped");
+    }
+
+    /**
+     * Run a periodic job unless shutdown is in progress. If the job is accepted,
+     * shutdown waits for it to finish before persisting/stopping the scheduler.
+     */
+    void runPeriodicJob(Runnable job) {
+        synchronized (periodicJobsMonitor) {
+            if (shuttingDown.get()) {
+                return;
+            }
+            inFlightJobs.incrementAndGet();
+        }
+
+        try {
+            job.run();
+        } finally {
+            synchronized (periodicJobsMonitor) {
+                if (inFlightJobs.decrementAndGet() <= 0) {
+                    inFlightJobs.set(0);
+                    periodicJobsMonitor.notifyAll();
+                }
+            }
+        }
+    }
+
+    private void waitForPeriodicJobs(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (periodicJobsMonitor) {
+            while (inFlightJobs.get() > 0) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) {
+                    log.warn("Periodic jobs did not complete within {}ms during shutdown", timeoutMs);
+                    return;
+                }
+                try {
+                    periodicJobsMonitor.wait(remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
     }
 
     public void persistData() {
@@ -703,6 +931,11 @@ public class Reticulum implements ExitHandler {
 
         log.info("Config loaded from {}", configFile);
 
+        // Stamp policy: compat env/property → reticulum.stamps.* properties →
+        // stamps: yaml map (matching keys in reticulum.default.yml) → release
+        // defaults (generate stamps, don't enforce). Once, first call wins.
+        initializeStampConfig(config);
+
         var reticulumConfig = config.getReticulum();
         shareInstance = Optional.ofNullable(reticulumConfig.getShareInstance()).orElse(shareInstance);
         localIntefacePort = Optional.ofNullable(reticulumConfig.getSharedInstancePort()).orElse(localIntefacePort);
@@ -841,17 +1074,19 @@ public class Reticulum implements ExitHandler {
     private void startJobs() {
         var defaultDelaySec = 5;
         scheduler.scheduleAtFixedRate(
-                () -> {
+                () -> runPeriodicJob(() -> {
                     cleanCaches();
                     lastCacheClean.set(System.currentTimeMillis());
-                }, defaultDelaySec,
+                }),
+                defaultDelaySec,
                 CLEAN_INTERVAL,
                 SECONDS
         );
-        scheduler.scheduleAtFixedRate(() -> {
+        scheduler.scheduleAtFixedRate(
+                () -> runPeriodicJob(() -> {
                     persistData();
                     lastDataPersist.set(System.currentTimeMillis());
-                },
+                }),
                 defaultDelaySec,
                 PERSIST_INTERVAL,
                 SECONDS

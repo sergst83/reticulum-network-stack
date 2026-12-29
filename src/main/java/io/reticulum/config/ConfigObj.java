@@ -33,6 +33,9 @@ public class ConfigObj {
     private ReticulumConf reticulum;
     private Map<String, ConnectionInterface> interfaces;
 
+    /** Raw {@code stamps:} section of the config, or {@code null} when absent. */
+    private Map<String, Object> stamps;
+
     public void setInterfaces(Map<String, ConnectionInterface> interfaces) {
         this.interfaces = interfaces;
         if (MapUtils.isNotEmpty(this.interfaces)) {

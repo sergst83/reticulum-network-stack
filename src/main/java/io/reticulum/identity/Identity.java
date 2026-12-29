@@ -312,6 +312,7 @@ public class Identity {
      */
     public boolean loadPublicKey(@NonNull final byte[] publicKey) {
         try {
+            // Python Reticulum uses 64-byte concatenated public keys (X25519 32 + Ed25519 32).
             pubBytes = subarray(publicKey, 0, KEYSIZE / 8 / 2);
             sigPubBytes = subarray(publicKey, KEYSIZE / 8 / 2, publicKey.length);
 
@@ -476,8 +477,16 @@ public class Identity {
                 var token = new Token(derivedKey);
                 var cipherText = subarray(cipherTextToken, KEYSIZE / 8 / 2, cipherTextToken.length);
                 plainText = token.decrypt(cipherText);
+            } catch (io.reticulum.cryptography.TokenValidationException e) {
+                // Expected: wrong key, HMAC mismatch — used by ratchet trial decryption
+                log.debug("Decryption by {} failed (token validation): {}", hash, e.getMessage());
+            } catch (IllegalArgumentException e) {
+                // Expected: invalid key parameters, wrong array lengths, bad ciphertext
+                log.debug("Decryption by {} failed (crypto error): {}", hash, e.getMessage());
             } catch (Exception e) {
-                log.debug("Decryption by {} failed.", hash, e);
+                // Unexpected: fail-safe for trial-decrypt/network paths.
+                log.error("Decryption by {} failed with unexpected error", hash, e);
+                return null;
             }
 
             return plainText;

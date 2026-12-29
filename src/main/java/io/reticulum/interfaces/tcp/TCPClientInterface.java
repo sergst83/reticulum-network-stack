@@ -29,6 +29,7 @@ import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.reticulum.utils.CommonUtils.panic;
 import static java.util.Objects.isNull;
 import static java.util.Objects.nonNull;
 import static java.util.Objects.requireNonNullElse;
@@ -352,7 +353,7 @@ public class TCPClientInterface extends AbstractConnectionInterface implements H
         if (initiator && isFalse(detached)) {
             log.error("The interface {} experienced an unrecoverable error and is being torn down. Restart Reticulum to attempt to open this interface again.", this);
             if (Transport.getInstance().getOwner().isPanicOnIntefaceError()) {
-                System.exit(255);
+                panic();
             }
         } else {
             log.debug("The interface {} is being torn down.", this);

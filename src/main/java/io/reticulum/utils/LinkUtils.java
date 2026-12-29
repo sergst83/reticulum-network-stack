@@ -1,6 +1,7 @@
 package io.reticulum.utils;
 
 import io.reticulum.Transport;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.destination.Destination;
 import io.reticulum.link.Link;
 import io.reticulum.packet.Packet;
@@ -9,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.time.Instant;
 
 import static io.reticulum.constant.LinkConstant.ECPUBSIZE;
+import static io.reticulum.constant.TransportConstant.LR_STAMPS_ENFORCED;
 import static io.reticulum.constant.LinkConstant.ESTABLISHMENT_TIMEOUT_PER_HOP;
 import static io.reticulum.constant.LinkConstant.KEEPALIVE;
 import static io.reticulum.constant.LinkConstant.LINK_MTU_SIZE;
@@ -22,9 +24,20 @@ public class LinkUtils {
 
         if (data.length == baseLen || data.length == extLen) {
             try {
-                var link = new Link(owner,
-                        subarray(data, 0, ECPUBSIZE / 2),
-                        subarray(data, ECPUBSIZE / 2, ECPUBSIZE));
+                var peerPubBytes = subarray(data, 0, ECPUBSIZE / 2);
+                var peerSigPubBytes = subarray(data, ECPUBSIZE / 2, ECPUBSIZE);
+
+                // The X25519 public key itself is the link request stamp, bound to
+                // the destination hash and the peer's Ed25519 key (RNS/Link.py:189-199).
+                var stampMaterial = IdentityUtils.concatArrays(owner.getHash(), peerSigPubBytes);
+                double value = Stamp.stampValue(stampMaterial, peerPubBytes);
+                if (LR_STAMPS_ENFORCED && !Stamp.stampValid(peerPubBytes, owner.getLinkCost(), stampMaterial)) {
+                    log.debug("Insufficient link request stamp value {}, dropping request for {}",
+                            value, owner);
+                    return null;
+                }
+
+                var link = new Link(owner, peerPubBytes, peerSigPubBytes);
 
                 // Parse signalling bytes from extended link request
                 if (data.length == extLen) {

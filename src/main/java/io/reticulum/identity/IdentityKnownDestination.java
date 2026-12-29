@@ -1,8 +1,8 @@
 package io.reticulum.identity;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.reticulum.Transport;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.destination.Destination;
 import io.reticulum.packet.Packet;
 import io.reticulum.storage.Storage;
@@ -10,22 +10,28 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.NonNull;
-import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.codec.binary.Hex;
-import org.apache.commons.lang3.ArrayUtils;
 
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static io.reticulum.constant.IdentityConstant.EXTHEADERLENGTH;
+import static io.reticulum.constant.IdentityConstant.EXTPAYLOADLENGTH;
+import static io.reticulum.constant.IdentityConstant.EXTPAYLOADMARKER;
 import static io.reticulum.constant.IdentityConstant.KEYSIZE;
-import static io.reticulum.constant.IdentityConstant.RATCHETSIZE;
 import static io.reticulum.constant.IdentityConstant.NAME_HASH_LENGTH;
+import static io.reticulum.constant.IdentityConstant.RATCHETSIZE;
 import static io.reticulum.constant.IdentityConstant.SIGLENGTH;
+import static io.reticulum.constant.IdentityConstant.STAMPLENGTH;
 import static io.reticulum.constant.ReticulumConstant.TRUNCATED_HASHLENGTH;
-import static io.reticulum.packet.PacketType.ANNOUNCE;
+import static io.reticulum.constant.TransportConstant.DESTINATION_COST;
+import static io.reticulum.constant.TransportConstant.STAMPS_ENABLED;
+import static io.reticulum.constant.TransportConstant.STAMPS_ENFORCED;
+import static io.reticulum.constant.TransportConstant.STAMP_COST_CAP;
 import static io.reticulum.packet.ContextType.FLAG_SET;
+import static io.reticulum.packet.PacketType.ANNOUNCE;
 import static io.reticulum.utils.IdentityUtils.concatArrays;
 import static io.reticulum.utils.IdentityUtils.fullHash;
 import static java.util.Objects.isNull;
@@ -72,6 +78,7 @@ public class IdentityKnownDestination {
         if (packet.getPacketType() == ANNOUNCE) {
             var destinationHash = packet.getDestinationHash();
             var destinationHashString = Hex.encodeHexString(destinationHash);
+            // Python announce: public_key(64) + name_hash(10) + random_hash(10) + [ratchet(32)] + signature(64)
             var publicKey = subarray(packet.getData(), 0, KEYSIZE / 8);
             var nameHash = subarray(packet.getData(), KEYSIZE / 8, KEYSIZE / 8 + NAME_HASH_LENGTH / 8);
             var randomHash = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10);
@@ -80,17 +87,74 @@ public class IdentityKnownDestination {
             byte[] appData = null;
 
             if (packet.getContextFlag() == FLAG_SET) {
-                ratchet = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + RATCHETSIZE / 8 + 10);
-                signature = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + RATCHETSIZE / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + RATCHETSIZE / 8 + SIGLENGTH / 8 + 10);
+                ratchet = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8);
+                signature = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8 + SIGLENGTH / 8);
 
-                if (packet.getData().length > KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + SIGLENGTH / 8 + RATCHETSIZE / 8 + 10) {
-                    appData = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + SIGLENGTH / 8 + RATCHETSIZE / 8 + 10, packet.getData().length);
+                if (packet.getData().length > KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8 + SIGLENGTH / 8) {
+                    appData = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + RATCHETSIZE / 8 + SIGLENGTH / 8, packet.getData().length);
                 }
             } else {
-                signature = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + SIGLENGTH / 8 + 10);
+                signature = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10, KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + SIGLENGTH / 8);
 
                 if (packet.getData().length > KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + SIGLENGTH / 8) {
                     appData = subarray(packet.getData(), KEYSIZE / 8 + NAME_HASH_LENGTH / 8 + 10 + SIGLENGTH / 8, packet.getData().length);
+                }
+            }
+
+            // ── Announce stamp (RNS 1.6.x) ───────────────────────────────────────
+            // When present, the stamp ext payload is appended to app_data and is
+            // covered by the announce signature. Parse and enforce it before
+            // signature work, mirroring Identity.validate_announce ordering.
+            byte[] storedAppData = appData;
+            byte[] announceStamp = null;
+            Double announceStampValue = null;
+            Double announcedLrCost = null;
+            boolean stamped = false;
+            boolean stampValidated = false;
+
+            if (STAMPS_ENABLED && nonNull(storedAppData) && storedAppData.length >= EXTPAYLOADLENGTH) {
+                var extPayload = subarray(storedAppData, storedAppData.length - EXTPAYLOADLENGTH, storedAppData.length);
+                int anchor = extPayload[extPayload.length - 1] & 0xFF;
+                boolean extended = (anchor & 0x80) != 0;
+                int lrCostInt = anchor & 0x7F;
+                int lrCostFrac = extPayload[extPayload.length - 2] & 0xFF;
+                double lrCost = Stamp.costFromBytes(new byte[]{(byte) lrCostInt, (byte) lrCostFrac});
+                boolean knownFormat = !extended && lrCost <= STAMP_COST_CAP;
+
+                if ((extPayload[0] & 0xFF) != EXTPAYLOADMARKER || !knownFormat) {
+                    stamped = false;
+                } else {
+                    stamped = true;
+                    try {
+                        announceStamp = subarray(extPayload, EXTHEADERLENGTH, EXTHEADERLENGTH + STAMPLENGTH);
+                        var material = concatArrays(destinationHash, publicKey, nameHash);
+                        var workblock = Stamp.stampWorkblock(material, 0);
+                        stampValidated = Stamp.stampValid(announceStamp, DESTINATION_COST, workblock);
+                        announceStampValue = Stamp.stampValue(workblock, announceStamp);
+
+                        if (stampValidated) {
+                            storedAppData = storedAppData.length == EXTPAYLOADLENGTH
+                                    ? null
+                                    : subarray(storedAppData, 0, storedAppData.length - EXTPAYLOADLENGTH);
+                            announcedLrCost = lrCost;
+                        }
+                    } catch (Exception e) {
+                        log.error("Announce stamp parsing failed", e);
+                        stampValidated = false;
+                    }
+                }
+            }
+
+            // NOTE: Java port has no per-interface destination_cost yet; use the
+            // global DESTINATION_COST, matching the reference's default path.
+            if (STAMPS_ENABLED && STAMPS_ENFORCED) {
+                if (!stamped) {
+                    log.debug("Received announce for {} without a stamp", destinationHashString);
+                    return false;
+                } else if (!stampValidated) {
+                    log.debug("Received announce for {} with an invalid or insufficient stamp (value {})",
+                            destinationHashString, announceStampValue);
+                    return false;
                 }
             }
 
@@ -120,7 +184,8 @@ public class IdentityKnownDestination {
 
                         return false;
                     }
-                    remember(packet.getHash(), destinationHash, publicKey, appData, ratchet);
+                    remember(packet.getHash(), destinationHash, publicKey, storedAppData, ratchet,
+                            announceStamp, nonNull(announceStampValue) ? announceStampValue : 0.0, announcedLrCost);
 
                     var signalStr = "";
                     if (nonNull(packet.getRssi()) || nonNull(packet.getSnr())) {
@@ -165,23 +230,29 @@ public class IdentityKnownDestination {
     }
 
     public static void remember(@NonNull byte[] packetHash, @NonNull byte[] destinationHash, @NonNull byte[] publicKey, byte[] app_data) {
-        remember(packetHash, destinationHash, publicKey, app_data, null);
+        remember(packetHash, destinationHash, publicKey, app_data, null, null, 0.0, null);
     }
 
     public static void remember(@NonNull byte[] packetHash, @NonNull byte[] destinationHash, @NonNull byte[] publicKey, byte[] app_data, byte[] ratchet) {
+        remember(packetHash, destinationHash, publicKey, app_data, ratchet, null, 0.0, null);
+    }
+
+    public static void remember(@NonNull byte[] packetHash, @NonNull byte[] destinationHash, @NonNull byte[] publicKey,
+                                byte[] app_data, byte[] ratchet, byte[] stamp, double stampValue, Double lrCost) {
         var key = Hex.encodeHexString(destinationHash);
         if (publicKey.length != KEYSIZE / 8) {
-            throw new  IllegalArgumentException(
+            throw new IllegalArgumentException(
                     String.format("Can't remember %s, the public key size of %s is not valid.", key, publicKey.length)
             );
         }
 
-        KNOWN_DESTINATIONS.put(key, new DestinationData(key, System.currentTimeMillis(), packetHash, publicKey, app_data));
-
+        KNOWN_DESTINATIONS.put(key, new DestinationData(key, System.currentTimeMillis(), packetHash, publicKey, app_data, stamp, stampValue, lrCost));
         if (ratchet != null) {
             Identity.rememberRatchet(destinationHash, ratchet);
         }
     }
+
+
 
     /**
      * Recall identity for a destination hash.
@@ -227,51 +298,83 @@ public class IdentityKnownDestination {
         return KNOWN_DESTINATIONS.containsKey(key) ? KNOWN_DESTINATIONS.get(key).getAppData() : null;
     }
 
+    /**
+     * Recall the link request cost announced by a destination.
+     *
+     * @param destinationHash destination hash as <strong>byte[]</strong>.
+     * @return the announced link request cost, or {@code null} when the last announce carried no stamp
+     * (and therefore no advertised link cost).
+     */
+    public static Double recallLinkCost(byte[] destinationHash) {
+        var entry = KNOWN_DESTINATIONS.get(Hex.encodeHexString(destinationHash));
+
+        return isNull(entry) ? null : entry.getLinkCost();
+    }
+
     @Data
     @AllArgsConstructor
     @NoArgsConstructor
     public static final class DestinationData {
+
         private String destinationHash;
         private long timestamp;
-        @JsonAlias({"packetHash"})
-        private byte[] packet_hash;
-        //private byte[] packetHash;
-        @JsonAlias({"publicKey"})
-        private byte[] public_key;
-        //private byte[] publicKey;
-        @JsonAlias({"appData"})
-        private byte[] app_data;
-        //private byte[] appData;
+        @JsonAlias("packet_hash")
+        private byte[] packetHash;
+        @JsonAlias("public_key")
+        private byte[] publicKey;
+        @JsonAlias("app_data")
+        private byte[] appData;
+        private byte[] stamp;
+        @JsonAlias("stamp_value")
+        private Double stampValue;
+        @JsonAlias("link_cost")
+        private Double linkCost;
 
-        // getter
+        public DestinationData(String destinationHash, long timestamp, byte[] packetHash, byte[] publicKey, byte[] appData) {
+            this(destinationHash, timestamp, packetHash, publicKey, appData, null, 0.0, null);
+        }
+
         public byte[] getPackageHash() {
-            return packet_hash;
+            return packetHash;
         }
         public byte[] getPublicKey() {
-            return public_key;
+            return publicKey;
         }
         public byte[] getAppData() {
-            return app_data;
+            return appData;
         }
-        // setter
+        public byte[] getStamp() {
+            return stamp;
+        }
+        public Double getStampValue() {
+            return stampValue == null ? 0.0 : stampValue;
+        }
+        public Double getLinkCost() {
+            return linkCost;
+        }
+        public void setDestinationHash(String destinationHash) {
+            this.destinationHash = destinationHash;
+        }
+        public void setTimestamp(long timestamp) {
+            this.timestamp = timestamp;
+        }
         public void setPacketHash(byte[] packetHash) {
-            app_data = packetHash;
+            this.packetHash = packetHash;
         }
         public void setPublicKey(byte[] publicKey) {
-            public_key = publicKey;
+            this.publicKey = publicKey;
         }
         public void setAppData(byte[] appData) {
-            app_data = appData;
+            this.appData = appData;
         }
-    }
-
-    static int length(String key) {
-        return ArrayUtils.getLength(toBytes(key));
-    }
-
-    @SneakyThrows
-    @JsonIgnore
-    static byte[] toBytes(String key) {
-        return isNull(key) ? null : Hex.decodeHex(key);
+        public void setStamp(byte[] stamp) {
+            this.stamp = stamp;
+        }
+        public void setStampValue(Double stampValue) {
+            this.stampValue = stampValue;
+        }
+        public void setLinkCost(Double linkCost) {
+            this.linkCost = linkCost;
+        }
     }
 }

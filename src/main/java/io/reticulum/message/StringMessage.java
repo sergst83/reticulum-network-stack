@@ -83,7 +83,22 @@ public class StringMessage extends MessageBase {
         try (var unpacker = MessagePack.newDefaultUnpacker(raw)) {
             var arr = unpacker.unpackValue().asArrayValue();
             this.data = payloadBytes(arr.get(0));
-            this.timestamp = arr.get(1).isNilValue() ? null : arr.get(1).asTimestampValue().toInstant();
+            var tsVal = arr.get(1);
+            if (tsVal.isNilValue()) {
+                this.timestamp = null;
+            } else if (tsVal.isTimestampValue()) {
+                this.timestamp = tsVal.asTimestampValue().toInstant();
+            } else if (tsVal.isIntegerValue()) {
+                // Python msgpack may encode timestamps as int (epoch seconds)
+                this.timestamp = Instant.ofEpochSecond(tsVal.asIntegerValue().asLong());
+            } else if (tsVal.isFloatValue()) {
+                // Python time.time() encodes as float (epoch seconds with ms)
+                double secs = tsVal.asFloatValue().toDouble();
+                this.timestamp = Instant.ofEpochSecond((long) secs, (long) ((secs - (long) secs) * 1_000_000_000));
+            } else {
+                // Fallback: try to parse as string
+                this.timestamp = null;
+            }
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -94,6 +109,11 @@ public class StringMessage extends MessageBase {
             return null;
         }
 
-        return value.asRawValue().asByteArray();
+        // Python msgpack encodes strings as str type; older Java peers may
+        // send bin type. Accept both.
+        if (value.isStringValue()) {
+            return value.asStringValue().asString().getBytes(UTF_8);
+        }
+        return value.asBinaryValue().asByteArray();
     }
 }

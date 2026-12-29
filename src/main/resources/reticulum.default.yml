@@ -92,6 +92,26 @@ reticulum:
   # default_ar_grace: 5
 
 
+# Stamp configuration
+stamps:
+  # Enable stamp generation (true/false)
+  enable_stamps: true
+
+  # Enforce stamp requirements (true/false)
+  enforce_stamps: false
+
+  # Enforce link request stamps (true/false)
+  lr_enforce_stamps: false
+
+  # Stamp emitted destination announces (true/false)
+  stamp_destinations: true
+
+  # Stamp emitted path requests (true/false)
+  stamp_path_requests: true
+
+  # Stamp emitted link requests (true/false)
+  stamp_link_requests: true
+
 # The interfaces section defines the physical and virtual
 # interfaces Reticulum will use to communicate on. This
 # section will contain examples for a variety of interface

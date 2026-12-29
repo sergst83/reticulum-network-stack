@@ -24,11 +24,11 @@ import static java.util.Objects.requireNonNull;
 @Getter
 public final class Response {
 
-    private final byte[] data;
+    private final Object data;
     private final File file;
     private final Object metadata;
 
-    private Response(final byte[] data, final File file, final Object metadata) {
+    private Response(final Object data, final File file, final Object metadata) {
         this.data = data;
         this.file = file;
         this.metadata = metadata;
@@ -42,6 +42,18 @@ public final class Response {
      */
     public static Response of(final byte[] data) {
         return new Response(requireNonNull(data, "Response data cannot be null"), null, null);
+    }
+
+    /**
+     * A response of any msgpack-serialisable value, packed unwrapped together with the
+     * request id, exactly like the Python reference packs the handler's return value
+     * (RNS/Link.py:961) — a list, boolean or integer, not a byte string.
+     *
+     * @param value the value to return
+     * @return a response wrapping {@code value}
+     */
+    public static Response ofValue(final Object value) {
+        return new Response(requireNonNull(value, "Response value cannot be null"), null, null);
     }
 
     /**

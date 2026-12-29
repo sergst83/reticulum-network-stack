@@ -30,6 +30,7 @@ import java.util.TimerTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static io.reticulum.utils.CommonUtils.panic;
 import static java.util.Objects.isNull;
 import static java.util.Objects.nonNull;
 import static org.apache.commons.lang3.BooleanUtils.isFalse;
@@ -416,7 +417,7 @@ public class BackboneClientInterface extends AbstractConnectionInterface impleme
             log.error("The interface {} experienced an unrecoverable error and is being torn down. "
                     + "Restart Reticulum to attempt to open this interface again.", this);
             if (Transport.getInstance().getOwner().isPanicOnIntefaceError()) {
-                System.exit(255);
+                panic();
             }
         } else {
             log.debug("The interface {} is being torn down.", this);

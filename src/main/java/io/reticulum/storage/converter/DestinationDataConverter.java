@@ -18,7 +18,10 @@ public class DestinationDataConverter implements EntityConverter<IdentityKnownDe
                 .put("timestamp", entity.getTimestamp())
                 .put("packetHash", entity.getPackageHash())
                 .put("publicKey", entity.getPublicKey())
-                .put("appData", entity.getAppData());
+                .put("appData", entity.getAppData())
+                .put("stamp", entity.getStamp())
+                .put("stampValue", entity.getStampValue())
+                .put("linkCost", entity.getLinkCost());
     }
 
     @Override
@@ -32,7 +35,10 @@ public class DestinationDataConverter implements EntityConverter<IdentityKnownDe
                 document.get("timestamp", Long.class),
                 document.get("packetHash", byte[].class),
                 document.get("publicKey", byte[].class),
-                document.get("appData", byte[].class)
+                document.get("appData", byte[].class),
+                document.get("stamp", byte[].class),
+                document.get("stampValue", Double.class),
+                document.get("linkCost", Double.class)
         );
     }
 }

@@ -31,7 +31,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -441,9 +440,9 @@ public class Resource {
 
                 this.originalHash = Objects.requireNonNullElse(originalHash, this.hash);
 
-                this.parts = new LinkedList<>();
+                this.parts = new ArrayList<>();
                 this.hashmap = new byte[0];
-                var collisionGuardList = new LinkedList<byte[]>();
+                var collisionGuardList = new ArrayList<byte[]>();
                 for (int i = 0; i < hashmapEntries; i++) {
                     var d = subarray(this.data, i * this.sdu, (i + 1) * this.sdu);
                     var mapHash = getMapHash(d);
@@ -456,7 +455,7 @@ public class Resource {
                         hashmapOk = true;
                         collisionGuardList.add(mapHash);
                         if (collisionGuardList.size() > COLLISION_GUARD_SIZE) {
-                            collisionGuardList.removeFirst();
+                            collisionGuardList.remove(0);
                         }
 
                         var part = new Packet(link, d, RESOURCE);
@@ -1588,6 +1587,47 @@ public class Resource {
                     log.error("Error while executing callbacks on resource cancel from {}. ", this, e);
                 }
             }
+        }
+    }
+
+    /**
+     * Called when the receiver sends RESOURCE_RCL (Resource Cancelled by Receiver).
+     * Mirrors {@code RNS/Resource.py:_rejected()}. Sets status to REJECTED and
+     * removes from outgoing resources without sending a cancel packet.
+     *
+     * <p>The state transition and ring removal happen under this monitor; the user
+     * callback and {@code link.resourceConcluded} run <em>outside</em> it. They
+     * execute arbitrary application code, and the caller {@code Link.receive} holds
+     * {@code watchdogLock} — running callbacks under the monitor recreates the
+     * monitor→lock vs lock→monitor ordering that {@code Channel.shutdown()} and
+     * {@code Channel.receive()} already avoid.
+     */
+    public void _rejected() {
+        final Runnable callbacks;
+        synchronized (this) {
+            if (nonNull(status) && status.getValue() < COMPLETE.getValue()) {
+                status = ResourceStatus.REJECTED;
+                if (initiator) {
+                    link.cancelOutgoingResource(this);
+                } else {
+                    link.cancelIncomingResource(this);
+                }
+                callbacks = (nonNull(callback))
+                        ? () -> {
+                            try {
+                                link.resourceConcluded(Resource.this);
+                                callback.accept(Resource.this);
+                            } catch (Exception e) {
+                                log.error("Error while executing callbacks on resource rejection from {}. ", Resource.this, e);
+                            }
+                        }
+                        : null;
+            } else {
+                callbacks = null;
+            }
+        }
+        if (nonNull(callbacks)) {
+            callbacks.run();
         }
     }
 

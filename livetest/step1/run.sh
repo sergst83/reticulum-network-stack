@@ -55,7 +55,7 @@ if [[ ! -d "$RNS_SRC/RNS" ]]; then
     exit 1
 fi
 
-PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$RNS_SRC" python3 -c \
+PY_VERSION="$(cd "$RNS_SRC" && PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -c \
     'import RNS._version as v; print(v.__version__)' 2>/dev/null)"
 if [[ -z "$PY_VERSION" ]]; then
     echo "FAIL: could not determine the RNS version at $RNS_SRC"
@@ -85,7 +85,7 @@ rm -f "$WORK/server_stdin"
 mkfifo "$WORK/server_stdin"
 exec 9<> "$WORK/server_stdin"
 
-PYTHONPATH="$RNS_SRC" python3 -u "$RNS_SRC/Examples/Link.py" \
+PYTHONPATH="$HERE/../compat:$RNS_SRC" python3 -u "$RNS_SRC/Examples/Link.py" \
     -s --config "$PY_CONFIG" <&9 > "$PY_LOG" 2>&1 &
 SERVER_PID=$!
 
