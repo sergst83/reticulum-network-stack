@@ -3467,9 +3467,14 @@ public final class Transport implements ExitHandler {
 
         // Append a stamped ext payload when path request stamping is enabled
         // (RNS/Transport.py:3915-3935). The stamp is bound to dst_hash || tag.
+        // Mining itself runs on the shared pool; the inbound I/O path only
+        // waits — bounded unless enforcement is on, in which case the stamp is
+        // required and we wait for it, cancelling emission only if generation
+        // actually fails (RNS/Transport.py:3915 behaviour).
         if (STAMP_PRS) {
             var stampMaterial = concatArrays(destinationHash, requestTag);
-            var stampResult = Stamp.generateStamp(stampMaterial, PR_VALUE, 0, STAMPLENGTH);
+            long stampDeadline = STAMPS_ENFORCED ? Long.MAX_VALUE : 250L;
+            var stampResult = Stamp.generateStamp(stampMaterial, PR_VALUE, 0, STAMPLENGTH, stampDeadline);
             if (isNull(stampResult.stamp)) {
                 log.warn("Could not generate path request stamp for {}, path request emission cancelled",
                         encodeHexString(destinationHash));

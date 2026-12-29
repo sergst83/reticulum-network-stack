@@ -795,6 +795,13 @@ public class Destination extends AbstractDestination {
      * Ensures a detached announce stamp with at least the target value is
      * available, generating and caching one on first use.
      *
+     * <p>The first computation per destination runs on the shared daemon
+     * stamp pool ({@code Stamp.generateStamp}), not on the caller's thread —
+     * concurrent waiters collapse onto one in-flight computation through
+     * {@code stampLock}. The lock only serialises field access; pool workers
+     * never touch it. Announce timing on a small machine is unchanged for
+     * callers (they still wait), the mining no longer runs on their stack.
+     *
      * @return true when a usable stamp is available
      */
     public boolean awaitStamp() {

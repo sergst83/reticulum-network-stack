@@ -6,7 +6,13 @@ import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -256,7 +262,62 @@ public final class Stamp {
         }
     }
 
+    /** Shared bounded pool for stamp mining — stops the per-call worker-thread
+     *  churn (up to 8 fresh threads per stamp) and moves mining off the
+     *  caller's thread. Daemon workers, named threads, bounded queue with
+     *  caller-runs saturation so a stamped packet is never lost to a full
+     *  queue: the caller's own thread mines in that case, same as the old
+     *  per-call threads did. */
+    private static final Object executorLock = new Object();
+    private static ExecutorService stampExecutor;
+
+    static ExecutorService stampExecutor() {
+        synchronized (executorLock) {
+            if (stampExecutor == null) {
+                int maxThreads = Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), 8));
+                ThreadFactory factory = r -> {
+                    Thread t = new Thread(r, "stamp-gen-pooled");
+                    t.setDaemon(true);
+                    return t;
+                };
+                stampExecutor = new ThreadPoolExecutor(
+                        maxThreads, maxThreads, 0L, TimeUnit.MILLISECONDS,
+                        new LinkedBlockingQueue<>(128), factory,
+                        new ThreadPoolExecutor.CallerRunsPolicy());
+            }
+            return stampExecutor;
+        }
+    }
+
+    /** Idempotent pool teardown from the node exit path / {@code Reticulum.stop()}. */
+    public static void shutdownExecutor() {
+        ExecutorService pool;
+        synchronized (executorLock) {
+            pool = stampExecutor;
+            stampExecutor = null;
+        }
+        if (pool != null) {
+            pool.shutdownNow();
+        }
+    }
+
     public static StampResult generateStamp(byte[] material, double stampCost, int expandRounds, int size) {
+        return generateStamp(material, stampCost, expandRounds, size, Long.MAX_VALUE);
+    }
+
+    /**
+     * Generates a stamp whose hash together with the workblock meets the
+     * target, mining on the shared pool instead of the caller's thread.
+     *
+     * @param deadlineMillis if a stamp is not found before this deadline the
+     *                        result carries a {@code null} stamp; forwarders
+     *                        on the inbound I/O path pass a short deadline and
+     *                        fall back to an unstamped path request when
+     *                        enforcement is off, so the event loop waits but
+     *                        never mines. {@link Long#MAX_VALUE} means no
+     *                        deadline (announce stamps, stamped link keys).
+     */
+    public static StampResult generateStamp(byte[] material, double stampCost, int expandRounds, int size, long deadlineMillis) {
         if (stampCost < 0 || stampCost > STAMP_COST_CAP) {
             throw new IllegalArgumentException("Invalid stamp cost, cannot generate: " + stampCost);
         }
@@ -265,7 +326,7 @@ public final class Stamp {
         }
         byte[] workblock = stampWorkblock(material, expandRounds);
         BigInteger target = targetFromFp(costToFp(stampCost));
-        byte[] stamp = findStamp(workblock, target, size);
+        byte[] stamp = findStamp(workblock, target, size, deadlineMillis);
         if (stamp == null) {
             return new StampResult(null, 0.0);
         }
@@ -278,10 +339,18 @@ public final class Stamp {
 
     /**
      * Searches for a random stamp whose hash together with the workblock meets
-     * the target. Uses all available cores, mirroring the reference's worker
-     * model, since announce stamps default to a cost of 25.
+     * the target, on the shared bounded stamp executor ({@link #stampExecutor})
+     * instead of spawning up to eight fresh threads per call. The miners run as
+     * daemon pool threads named {@code stamp-gen-pooled}; main waits until a
+     * stamp is found, the deadline passes or the caller interrupts.
+     *
+     * <p>{@code deadlineMillis} of {@link Long#MAX_VALUE} means no deadline
+     * (announce stamps, link-request stamped keys). Callers that forward a
+     * stamp on the inbound I/O path pass a short deadline and fall back to an
+     * unstamped packet when enforcement is off, so the event loop is blocked
+     * waiting, never mining.
      */
-    private static byte[] findStamp(byte[] workblock, BigInteger target, int size) {
+    private static byte[] findStamp(byte[] workblock, BigInteger target, int size, long deadlineMillis) {
         // Target equal to or above 2^256 accepts every product; no search needed.
         byte[] targetBytes = toFixed32(target);
         if (targetBytes == null) {
@@ -294,14 +363,13 @@ public final class Stamp {
         final AtomicBoolean stop = new AtomicBoolean(false);
 
         int workers = Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), 8));
-        Thread[] threads = new Thread[workers];
         for (int w = 0; w < workers; w++) {
-            threads[w] = new Thread(() -> {
+            stampExecutor().submit(() -> {
                 MessageDigest digest = newSha256();
                 byte[] stamp = new byte[size];
                 byte[] product = new byte[32];
                 ThreadLocalRandom rnd = ThreadLocalRandom.current();
-                while (!stop.get()) {
+                while (!stop.get() && !Thread.currentThread().isInterrupted()) {
                     rnd.nextBytes(stamp);
                     digest.reset();
                     digest.update(workblock);
@@ -317,23 +385,22 @@ public final class Stamp {
                         }
                     }
                 }
-            }, "stamp-gen-" + w);
-            threads[w].setDaemon(true);
-            threads[w].start();
+            });
         }
 
         try {
-            for (Thread t : threads) {
-                t.join();
+            while (found.get() == null && !Thread.currentThread().isInterrupted() && System.currentTimeMillis() < deadlineMillis) {
+                Thread.sleep(100);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            // Workers exit on their next hash; the pool keeps them for the next call.
             stop.set(true);
         }
 
-        byte[] result = found.get();
-        // Interrupted or exhausted before finding a stamp.
-        return result;
+        // Interrupted, deadline hit, or exhausted before finding a stamp.
+        return found.get();
     }
 
     /** Fixed-size big-endian representation, or {@code null} when it exceeds 256 bits. */

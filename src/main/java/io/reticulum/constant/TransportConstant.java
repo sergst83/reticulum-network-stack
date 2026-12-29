@@ -1,6 +1,7 @@
 package io.reticulum.constant;
 
 import io.reticulum.interfaces.InterfaceMode;
+import io.reticulum.stamp.StampConfig;
 
 import java.util.List;
 
@@ -64,7 +65,7 @@ public class TransportConstant {
     /** Default interface gravity. */
     public static final int DEFAULT_GRAVITY = 0;
     public static final long LINK_TIMEOUT = (long) (STALE_TIME * 1.25);
-    public static final int REVERSE_TIMEOUT = 3 * 60;      // Reverse table entries removed after 3 minutes (Python RNS 1.5.2)
+    public static final int REVERSE_TIMEOUT = 3 * 60;      // Reverse table entries removed after 3 minutes (3 minutes from Python RNS 1.6.x; 1.5.5 still used 8 minutes)
     public static final int DESTINATION_TIMEOUT = 60 * 60 * 24 * 7;   // Destination table entries are removed if unused for one week
     public static final int MAX_RECEIPTS = 1024;   // Maximum number of receipts to keep track of
     public static final int MAX_RATE_TIMESTAMPS = 16;  // Maximum number of announce timestamps to keep per destination
@@ -93,13 +94,40 @@ public class TransportConstant {
      * wire behaviour can still be exercised. Unset means stock 1.6.2
      * behaviour, and production runs never set it.
      */
+        /**
+     * Compat escape hatch — non-zero {@code RNS_STAMP_COMPAT} /
+     * {@code reticulum.stamp.compat} switches generation and enforcement
+     * off together (livetest bisect hook); unset means stock 1.6.2
+     * semantics. Final: read once at class load.
+     */
     public static final boolean STAMP_COMPAT = isStampCompatMode();
-    public static final boolean STAMPS_ENABLED = !STAMP_COMPAT;       // Validate stamps on announces and path requests
-    public static final boolean STAMPS_ENFORCED = !STAMP_COMPAT;      // Enforce stamp requirements
-    public static final boolean LR_STAMPS_ENFORCED = !STAMP_COMPAT;   // Enforce link request stamp requirements
-    public static final boolean STAMP_DESTINATIONS = !STAMP_COMPAT;   // Stamp emitted destination announces
-    public static final boolean STAMP_PRS = !STAMP_COMPAT;            // Stamp emitted path requests
-    public static final boolean STAMP_LRS = !STAMP_COMPAT;            // Stamp emitted link requests
+
+    /**
+     * Runtime stamp policy, armed once at node start by
+     * {@link StampConfig#resolve(java.util.Map)} via {@link #applyStampConfig}.
+     *
+     * <p>This release's defaults: generate stamps, do not enforce them, so
+     * mixed 1.7.x / 1.6.x / Python-1.5.5 deployments keep talking while
+     * every node gets a stamp generator. Stock 1.6.2 behaviour is one
+     * config line away ({@code stamps: enforce_stamps: true});
+     * {@code RNS_STAMP_COMPAT} remains the full escape hatch.
+     */
+    public static boolean STAMPS_ENABLED = true;
+    public static boolean STAMPS_ENFORCED = false;
+    public static boolean LR_STAMPS_ENFORCED = false;
+    public static boolean STAMP_DESTINATIONS = true;
+    public static boolean STAMP_PRS = true;
+    public static boolean STAMP_LRS = true;
+
+    /** Re-arm the six runtime flags from the resolved {@link StampConfig}. */
+    public static void applyStampConfig() {
+        STAMPS_ENABLED = StampConfig.isStampsEnabled();
+        STAMPS_ENFORCED = StampConfig.isStampsEnforced();
+        LR_STAMPS_ENFORCED = StampConfig.isLrStampsEnforced();
+        STAMP_DESTINATIONS = StampConfig.isStampDestinations();
+        STAMP_PRS = StampConfig.isStampPrs();
+        STAMP_LRS = StampConfig.isStampLrs();
+    }
     public static final boolean ALWAYS_STAMP_LRS = !STAMP_COMPAT;     // Stamp link requests even without announced cost
     public static final int STAMP_COST_CAP = 100;            // Global hard cap on stamp cost
     public static final int LINK_COST_CAP = 40;              // Global hard cap on link request cost

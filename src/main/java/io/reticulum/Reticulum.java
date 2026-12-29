@@ -1,7 +1,10 @@
 package io.reticulum;
 
 import io.reticulum.config.ConfigObj;
+import io.reticulum.constant.TransportConstant;
+import io.reticulum.cryptography.Stamp;
 import io.reticulum.interfaces.AbstractConnectionInterface;
+import io.reticulum.stamp.StampConfig;
 import io.reticulum.interfaces.ConnectionInterface;
 import io.reticulum.interfaces.InterfaceMode;
 import io.reticulum.interfaces.discovery.InterfaceAnnouncer;
@@ -25,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -86,6 +90,17 @@ public class Reticulum implements ExitHandler {
     private final AtomicInteger inFlightJobs = new AtomicInteger(0);
     /** Monitor used to wait for in-flight periodic jobs during shutdown. */
     private final Object periodicJobsMonitor = new Object();
+
+    /**
+     * How long {@link #exitHandler()} waits for in-flight periodic jobs before
+     * it persists. Hosts that own the process lifecycle (Android foreground
+     * service, Qortal) budget their own shutdown timeout around this wait:
+     * a write here that outlives the host's budget loses the final persist.
+     * One second covers a scheduler slot; long jobs are skipped anyway once
+     * {@code shuttingDown} is set, so the wait only absorbs a job that
+     * started just before the flag flipped.
+     */
+    private static final long SHUTDOWN_PERIODIC_WAIT_MS = 1_000L;
 
     private ConfigObj config;
     private Path configPath;
@@ -300,10 +315,12 @@ public class Reticulum implements ExitHandler {
             shuttingDown.set(true);
         }
 
-        // Wait for any in-flight periodic jobs to complete (up to 5 seconds).
+        // Wait for any in-flight periodic jobs to complete (up to SHUTDOWN_PERIODIC_WAIT_MS).
         // This prevents race conditions where a periodic persistData/cleanCaches
-        // job is writing to storage at the same time as the exit handler.
-        waitForPeriodicJobs(5_000L);
+        // job is writing to storage at the same time as the exit handler; a host
+        // with its own shutdown budget (Qortal waits seconds, not forever) must
+        // not lose the final persist to a long graceful wait.
+        waitForPeriodicJobs(SHUTDOWN_PERIODIC_WAIT_MS);
 
         transport.exitHandler();
         IdentityUtils.exitHandler();
@@ -324,6 +341,35 @@ public class Reticulum implements ExitHandler {
         // recovering once shutdown has begun (previously these kept running and the
         // node appeared to "keep building the mesh" during shutdown).
         Scheduler.shutdown();
+        // Drop the shared stamp-mining pool: its threads are daemons but an
+        // orderly exit still drains them instead of relying on process death.
+        Stamp.shutdownExecutor();
+    }
+
+    /**
+     * Resolve the runtime stamp policy once, after the config file is loaded.
+     *
+     * <p>Precedence, exactly one pass, first wins: the compat escape hatch
+     * ({@code RNS_STAMP_COMPAT} / {@code reticulum.stamp.compat} non-zero
+     * switches generation and enforcement off together); then per-key system
+     * properties ({@code reticulum.stamps.enable-stamps},
+     * {@code reticulum.stamps.enforce-stamps},
+     * {@code reticulum.stamps.stamp-destinations},
+     * {@code reticulum.stamps.stamp-path-requests},
+     * {@code reticulum.stamps.lr-enforce-stamps}); then the {@code stamps:}
+     * map of the YAML config (keys in {@code reticulum.default.yml}); then
+     * this release's defaults — generate stamps, do not enforce, so mixed
+     * 1.7.x / 1.6.x / Python-1.5.5 deployments keep talking while every node
+     * gets a generator. Stock 1.6.2 behaviour is one config line away.
+     * The level knob never touches the booleans.
+     *
+     * <p>Idempotent: the first call wins, later calls are no-ops. Test code
+     * re-arms via {@link StampConfig#resetForTest()}.
+     */
+    private static void initializeStampConfig(ConfigObj config) {
+        Map<String, Object> yamlStamps = isNull(config) ? null : config.getStamps();
+        StampConfig.resolve(yamlStamps);
+        TransportConstant.applyStampConfig();
     }
 
     /**
@@ -866,6 +912,11 @@ public class Reticulum implements ExitHandler {
         }
 
         log.info("Config loaded from {}", configFile);
+
+        // Stamp policy: compat env/property → reticulum.stamps.* properties →
+        // stamps: yaml map (matching keys in reticulum.default.yml) → release
+        // defaults (generate stamps, don't enforce). Once, first call wins.
+        initializeStampConfig(config);
 
         var reticulumConfig = config.getReticulum();
         shareInstance = Optional.ofNullable(reticulumConfig.getShareInstance()).orElse(shareInstance);
