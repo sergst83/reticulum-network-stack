@@ -64,6 +64,7 @@ import static io.reticulum.constant.TransportConstant.UNUSED_PATH_LINGER_LEAF;
 import static io.reticulum.constant.TransportConstant.LR_COST;
 import static io.reticulum.constant.TransportConstant.LR_STAMPS_ENFORCED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -117,9 +118,13 @@ class ConstantParityTest {
         assertEquals(720, UNUSED_PATH_LINGER_LEAF, "12 minutes");
         assertEquals(360, UNUSED_DESTINATION_LINGER, "6 minutes");
         assertEquals(32, PERSIST_RANDOM_BLOBS);
-        assertTrue(STAMPS_ENABLED);
-        assertTrue(STAMPS_ENFORCED);
-        assertTrue(LR_STAMPS_ENFORCED);
+        // Stock 1.6.2 generates stamps, and the flags used to be static-final with
+        // enforcement on. This release's default while the fleet upgrades: keep
+        // generation on, turn enforcement off so mixed Java / Python deployments
+        // keep talking; stock behaviour is one config line (enforce_stamps: true).
+        assertTrue(STAMPS_ENABLED, "stamp generation stays on by default");
+        assertFalse(STAMPS_ENFORCED, "this release generates but does not enforce");
+        assertFalse(LR_STAMPS_ENFORCED, "link-request enforcement also off by default");
         assertEquals(100, STAMP_COST_CAP);
         assertEquals(12.5, LR_COST);
     }
