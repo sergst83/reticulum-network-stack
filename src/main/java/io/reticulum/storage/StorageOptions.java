@@ -37,9 +37,17 @@ public final class StorageOptions {
         this.compress = compress;
     }
 
-    /** Defaults: plaintext, crash recovery and compression enabled. */
+    /**
+     * Defaults: plaintext and compression enabled, crash recovery disabled.
+     *
+     * <p>A damaged store must be quarantined (moved to {@code .corrupt}) and replaced with an
+     * empty one, exactly as the reference and 1.7.1 do. MVStore's recovery mode would instead
+     * replace unreadable pages with empty ones silently, so {@code openOrRecover()} never sees
+     * the damage: the indexes stop matching the data and every later save fails with a
+     * {@code UniqueConstraintException} — the node comes up once and never persists again.
+     */
     public static StorageOptions defaults() {
-        return new StorageOptions(null, true, true);
+        return new StorageOptions(null, false, true);
     }
 
     /** @return a copy of the key, or {@code null} for a plaintext store. */

@@ -24,11 +24,11 @@ class StorageOptionsTest {
     Path dir;
 
     @Test
-    void defaultsArePlaintextWithRecoveryAndCompression() {
+    void defaultsArePlaintextWithCompressionAndNoRecovery() {
         var defaults = StorageOptions.defaults();
 
         assertFalse(defaults.hasEncryption());
-        assertTrue(defaults.isRecoveryMode());
+        assertFalse(defaults.isRecoveryMode());
         assertTrue(defaults.isCompress());
     }
 
