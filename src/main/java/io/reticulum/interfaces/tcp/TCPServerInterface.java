@@ -112,13 +112,15 @@ public class TCPServerInterface extends AbstractConnectionInterface implements H
     }
 
     private void shutdownEventLoopGroups() {
-        if (nonNull(bossGroup)) {
-            bossGroup.shutdownGracefully(0, 10, TimeUnit.SECONDS);
-            bossGroup = null;
-        }
-        if (nonNull(workerGroup)) {
-            workerGroup.shutdownGracefully(0, 10, TimeUnit.SECONDS);
-            workerGroup = null;
+        synchronized (this) {
+            if (nonNull(bossGroup)) {
+                bossGroup.shutdownGracefully(0, 10, TimeUnit.SECONDS);
+                bossGroup = null;
+            }
+            if (nonNull(workerGroup)) {
+                workerGroup.shutdownGracefully(0, 10, TimeUnit.SECONDS);
+                workerGroup = null;
+            }
         }
     }
 

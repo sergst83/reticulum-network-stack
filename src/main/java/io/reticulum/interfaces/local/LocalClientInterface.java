@@ -7,6 +7,7 @@ import io.reticulum.interfaces.InterfaceMode;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -82,7 +83,7 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
 
     public void readLoop() {
         try {
-            var inputStream = socket.getInputStream();
+            var inputStream = new BufferedInputStream(socket.getInputStream());
             var inFrame = false;
             var escape = false;
             var dataBuffer = new ByteArrayOutputStream();
