@@ -110,7 +110,7 @@ JReticulum is a **pure Java implementation** of this protocol, suitable for:
 <dependency>
   <groupId>io.github.sergst83</groupId>
   <artifactId>reticulum-network-stack</artifactId>
-  <version>1.7.1</version>
+  <version>1.7.2</version>
   <scope>compile</scope>
 </dependency>
 ```
@@ -340,7 +340,7 @@ Welcome to:
 >
 > 🇷🇺 **Цель wire-совместимости:** Python RNS **1.6.2** (ранее 1.5.2).
 
-JReticulum 1.7.1 проходит полный набор livetest-ов против Python RNS 1.6.2 — все 17 шагов покрывают Packet, Link, Channel, Buffer, Resource API, encryption types и edge-cases.
+JReticulum 1.7.2 проходит полный набор livetest-ов против Python RNS 1.6.2 — все 17 шагов покрывают Packet, Link, Channel, Buffer, Resource API, encryption types и edge-cases.
 
 Создано с ❤️ для децентрализованной связи. \
 Built with ❤️ for decentralized communication.
