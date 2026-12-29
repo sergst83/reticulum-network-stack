@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -159,6 +160,44 @@ class StampParityTest {
                 "default-difficulty stamp did not validate after " + millis + " ms");
         assertTrue(result.value >= io.reticulum.constant.TransportConstant.DESTINATION_VALUE,
                 "value " + result.value + " below target after " + millis + " ms");
+    }
+
+    @Test
+    @DisplayName("a path-request stamp deadline in the past is refused, a future one is served")
+    void stampDeadlineSemantics() {
+        // Any cost whose target is below 2^256 requires real work and exercises
+        // findStamp's deadline path; 15.8 is PR_VALUE's default (~2^16 hashes,
+        // a few milliseconds), so a 250 ms future deadline is reliable even on
+        // a slow or loaded machine. The past-deadline case must deterministically
+        // return a null stamp: findStamp short-circuits an already-elapsed
+        // deadline before submitting workers so a racing miner can never win.
+        double miningCost = 15.8;
+        byte[] material = "path-request-material".getBytes();
+
+        // The regression: Transport.requestPath passed a raw `250L` deadline that
+        // findStamp compares against System.currentTimeMillis(), so the deadline
+        // had always elapsed and the stamp (and the path request) was dropped.
+        var pastResult = Stamp.generateStamp(material, miningCost, 0, 14, 250L);
+        assertNull(pastResult.stamp, "a stamp deadline in the past must yield no stamp");
+
+        // A deadline 250 ms in the future is served: the path request keeps its
+        // stamp (or falls back to an unstamped request when enforcement is off)
+        // instead of being cancelled.
+        var futureResult = Stamp.generateStamp(material, miningCost, 0, 14, System.currentTimeMillis() + 250L);
+        assertNotNull(futureResult.stamp, "a future stamp deadline must yield a stamp");
+    }
+
+    @Test
+    @DisplayName("findStamp returns no stamp once the pool is shut down")
+    void findStampAfterShutdown() {
+        Stamp.shutdownExecutor();
+        try {
+            byte[] material = "post-shutdown-material".getBytes();
+            var result = Stamp.generateStamp(material, 5.0, 0, 14, Long.MAX_VALUE);
+            assertNull(result.stamp, "no stamp should be mined after the executor shut down");
+        } finally {
+            Stamp.resetForTest();
+        }
     }
 
     private static String hex(byte[] bytes) {

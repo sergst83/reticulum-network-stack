@@ -229,6 +229,7 @@ public class Link extends AbstractDestination {
     @SneakyThrows
     private void init() {
         this.lastInbound = Instant.now();
+        this.lastData = Instant.EPOCH;
         if (nonNull(destination) && destination.getType() != SINGLE) {
             throw new IllegalArgumentException("Links can only be established to the SINGLE destination type");
         }
@@ -830,25 +831,48 @@ public class Link extends AbstractDestination {
     /**
      * Convert a wire RTT value to guarded milliseconds.
      *
-     * <p>The Python reference sends RTT in seconds; Java nodes older than the
-     * 1.7.x compat release sent the already-milliseconds value straight on the
-     * wire. A value above {@link io.reticulum.constant.LinkConstant#RTT_SECONDS_CEIL}
-     * is implausible as seconds and is taken as milliseconds; anything at or
-     * below the ceiling is scaled from seconds. The result is floored by the
-     * locally measured RTT (so a garbage wire value can never shrink the
-     * estimate) and capped by {@link io.reticulum.constant.LinkConstant#RTT_MAX_MS}
-     * (so a corrupt wire value can never inflate request timeouts, the stale
-     * grace or the watchdog sleep). NaN and negative wire values fall through
-     * to the measured-Rtt floor.</p>
+     * <p>The wire value is ambiguous: Python and current Java send RTT in
+     * seconds, Java nodes older than the 1.7.x compat release sent the value
+     * already in milliseconds. A value above {@link io.reticulum.constant.LinkConstant#RTT_SECONDS_CEIL} is
+     * implausible as seconds and is taken as milliseconds; anything at or below
+     * the ceiling is disambiguated against the locally measured RTT (also
+     * milliseconds) by picking the interpretation closest to it. This is what
+     * lets an older Java sender on a fast link (30 ms arrives as the wire
+     * value 30) be recognised as 30 ms instead of 30 seconds.
+     * The result is floored by the locally measured RTT (so a garbage wire
+     * value can never shrink the estimate) and capped by
+     * {@link io.reticulum.constant.LinkConstant#RTT_MAX_MS} (so a corrupt wire value can never inflate request
+     * timeouts, the stale grace or the watchdog sleep). NaN and negative wire
+     * values fall through to the measured-Rtt floor.</p>
      *
      * @param wireSeconds  the RTT value received on the wire.
      * @param measuredRtt the locally measured round-trip time, in milliseconds.
      * @return the guarded RTT, in milliseconds.
      */
     static long guardRttMillis(float wireSeconds, long measuredRtt) {
-        long fromWire = wireSeconds > io.reticulum.constant.LinkConstant.RTT_SECONDS_CEIL
-                ? (long) wireSeconds
-                : Math.round(wireSeconds * 1000.0);
+        // The wire value is ambiguous: Python and current Java send RTT in
+        // seconds, Java nodes older than the 1.7.x compat release sent the
+        // already-milliseconds value straight on the wire. A value above
+        // RTT_SECONDS_CEIL is implausible as seconds and is taken as
+        // milliseconds; anything at or below the ceiling is disambiguated
+        // against the locally measured RTT (also milliseconds) so that an
+        // older Java sender with a fast link (e.g. 30 ms arrives as 30) is no
+        // longer misread as 30 seconds. NaN and negative wire values fall
+        // through to the measured-Rtt floor.
+        long fromWire;
+        if (Float.isNaN(wireSeconds) || wireSeconds <= 0) {
+            fromWire = Long.MIN_VALUE;
+        } else if (wireSeconds > io.reticulum.constant.LinkConstant.RTT_SECONDS_CEIL) {
+            fromWire = (long) wireSeconds;
+        } else {
+            long asSeconds = Math.round(wireSeconds * 1000.0);
+            long asMillis = Math.round(wireSeconds);
+            if (Math.abs(asMillis - measuredRtt) <= Math.abs(asSeconds - measuredRtt)) {
+                fromWire = asMillis;
+            } else {
+                fromWire = asSeconds;
+            }
+        }
         return Math.min(Math.max(measuredRtt, fromWire), io.reticulum.constant.LinkConstant.RTT_MAX_MS);
     }
 
@@ -981,7 +1005,18 @@ public class Link extends AbstractDestination {
     }
 
     private synchronized void hadOutbound() {
+        hadOutbound(false);
+    }
+
+    private synchronized void hadOutbound(boolean keepalive) {
         this.lastOutbound = Instant.now();
+        // Python mirrors this: only non-keepalive outbound traffic advances the
+        // payload timer (RNS/Link.py had_outbound). Keepalive packets must not make
+        // noDataFor() report "data seen", otherwise an idle link exchanging only
+        // keepalives masks the absence of payload data.
+        if (!keepalive) {
+            this.lastData = this.lastOutbound;
+        }
     }
 
     /**
@@ -1220,7 +1255,7 @@ public class Link extends AbstractDestination {
     private void sendKeepalive() {
         var keepalivePacket = new Packet(this, new byte[]{(byte) 0xFF}, PacketContextType.KEEPALIVE);
         keepalivePacket.send();
-        this.hadOutbound();
+        this.hadOutbound(true);
     }
 
     private void handleRequest(byte[] requestId, @NonNull UnpackedRequest uppackedRequest) throws IOException {
@@ -1432,6 +1467,13 @@ public class Link extends AbstractDestination {
                 // watchdog's keepalive/staleness logic and getLastInbound() were both blind to
                 // actual traffic. Mirrors Python RNS Link.receive() (self.last_inbound = now).
                 lastInbound = Instant.now();
+                // The payload timer tracks the last time non-keepalive data was seen on the
+                // link. Python only advances last_data when packet.context != KEEPALIVE
+                // (RNS/Link.py receive); keepalive packets must not reset it, so an idle
+                // link exchanging only keepalives keeps reporting a growing noDataFor().
+                if (packet.getContext() != PacketContextType.KEEPALIVE) {
+                    lastData = Instant.now();
+                }
                 rx = rx.add(ONE);
                 rxBytes = rxBytes.add(BigInteger.valueOf(packet.getData().length));
                 if (status == STALE) {
@@ -1660,7 +1702,7 @@ public class Link extends AbstractDestination {
                         if (isFalse(initiator) && Arrays.equals(packet.getData(), new byte[] {(byte) 0xFF})) {
                             var keepalivePacket = new Packet(this, new byte[] {(byte) 0xFE}, PacketContextType.KEEPALIVE);
                             keepalivePacket.send();
-                            this.hadOutbound();
+                            this.hadOutbound(true);
                         }
                     }
                     // TODO: find the most efficient way to allow multiple

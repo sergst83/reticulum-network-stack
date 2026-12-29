@@ -54,13 +54,13 @@ reticulum:
   enable_transport: false
   share_instance: false
   panic_on_interface_error: false
-  stamps:
-    enable_stamps: true
-    enforce_stamps: true
-    lr_enforce_stamps: true
-    stamp_destinations: true
-    stamp_path_requests: true
-    stamp_link_requests: true
+stamps:
+  enable_stamps: true
+  enforce_stamps: true
+  lr_enforce_stamps: true
+  stamp_destinations: true
+  stamp_path_requests: true
+  stamp_link_requests: true
 interfaces:
   "Default Interface":
     type: AutoInterface
@@ -76,13 +76,13 @@ reticulum:
   enable_transport: false
   share_instance: false
   panic_on_interface_error: false
-  stamps:
-    enable_stamps: true
-    enforce_stamps: true
-    lr_enforce_stamps: true
-    stamp_destinations: true
-    stamp_path_requests: true
-    stamp_link_requests: true
+stamps:
+  enable_stamps: true
+  enforce_stamps: true
+  lr_enforce_stamps: true
+  stamp_destinations: true
+  stamp_path_requests: true
+  stamp_link_requests: true
 interfaces:
   "Default Interface":
     type: AutoInterface

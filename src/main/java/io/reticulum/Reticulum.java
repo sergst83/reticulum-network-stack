@@ -367,9 +367,27 @@ public class Reticulum implements ExitHandler {
      * re-arms via {@link StampConfig#resetForTest()}.
      */
     private static void initializeStampConfig(ConfigObj config) {
-        Map<String, Object> yamlStamps = isNull(config) ? null : config.getStamps();
-        StampConfig.resolve(yamlStamps);
+        StampConfig.resolve(stampMapFrom(config));
         TransportConstant.applyStampConfig();
+    }
+
+    /**
+     * Resolves the {@code stamps:} map from either placement the config file
+     * uses: a top-level {@code stamps:} block (the config object's primary
+     * field) or a {@code stamps:} block nested under {@code reticulum:}
+     * (the placement the documented sample configs and livetest step 17 use).
+     *
+     * @return the resolved map, or {@code null} when neither placement provides one.
+     */
+    public static Map<String, Object> stampMapFrom(ConfigObj config) {
+        if (isNull(config)) {
+            return null;
+        }
+        Map<String, Object> yamlStamps = config.getStamps();
+        if (MapUtils.isEmpty(yamlStamps) && nonNull(config.getReticulum())) {
+            yamlStamps = config.getReticulum().getStamps();
+        }
+        return yamlStamps;
     }
 
     /**

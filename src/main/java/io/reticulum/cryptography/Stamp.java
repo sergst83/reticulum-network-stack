@@ -9,6 +9,7 @@ import java.security.SecureRandom;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -265,14 +266,18 @@ public final class Stamp {
     /** Shared bounded pool for stamp mining — stops the per-call worker-thread
      *  churn (up to 8 fresh threads per stamp) and moves mining off the
      *  caller's thread. Daemon workers, named threads, bounded queue with
-     *  caller-runs saturation so a stamped packet is never lost to a full
-     *  queue: the caller's own thread mines in that case, same as the old
-     *  per-call threads did. */
+     *  abort-on-saturation: callers wait for a slot instead of mining on the
+     *  calling thread, so an inbound I/O path with a short deadline never
+     *  blocks past it and never mines itself. */
     private static final Object executorLock = new Object();
     private static ExecutorService stampExecutor;
+    private static volatile boolean executorShutdown;
 
     static ExecutorService stampExecutor() {
         synchronized (executorLock) {
+            if (executorShutdown) {
+                return null;
+            }
             if (stampExecutor == null) {
                 int maxThreads = Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), 8));
                 ThreadFactory factory = r -> {
@@ -283,7 +288,7 @@ public final class Stamp {
                 stampExecutor = new ThreadPoolExecutor(
                         maxThreads, maxThreads, 0L, TimeUnit.MILLISECONDS,
                         new LinkedBlockingQueue<>(128), factory,
-                        new ThreadPoolExecutor.CallerRunsPolicy());
+                        new ThreadPoolExecutor.AbortPolicy());
             }
             return stampExecutor;
         }
@@ -295,9 +300,22 @@ public final class Stamp {
         synchronized (executorLock) {
             pool = stampExecutor;
             stampExecutor = null;
+            executorShutdown = true;
         }
         if (pool != null) {
             pool.shutdownNow();
+        }
+    }
+
+    /** Test-only re-arm: clears the shutdown flag and drops the pooled workers. */
+    public static void resetForTest() {
+        synchronized (executorLock) {
+            executorShutdown = false;
+            ExecutorService pool = stampExecutor;
+            stampExecutor = null;
+            if (pool != null) {
+                pool.shutdownNow();
+            }
         }
     }
 
@@ -351,7 +369,8 @@ public final class Stamp {
      * waiting, never mining.
      */
     private static byte[] findStamp(byte[] workblock, BigInteger target, int size, long deadlineMillis) {
-        // Target equal to or above 2^256 accepts every product; no search needed.
+        // Target equal to or above 2^256 accepts every product; no search needed,
+        // so a trivial target is answered without consulting the deadline.
         byte[] targetBytes = toFixed32(target);
         if (targetBytes == null) {
             byte[] stamp = new byte[size];
@@ -359,37 +378,60 @@ public final class Stamp {
             return stamp;
         }
 
-        final AtomicReference<byte[]> found = new AtomicReference<>();
+        // The deadline is an absolute wall-clock value. If it has already elapsed
+        // there is no point submitting workers: returning a stamp a racing worker
+        // happened to find after the deadline would break the "no stamp past the
+        // deadline" contract (StampParityTest.stampDeadlineSemantics).
+        if (System.currentTimeMillis() >= deadlineMillis) {
+            return null;
+        }
+
+        // After the pool has been torn down (Reticulum.exit path) no new mining
+        // work is accepted; callers get a null stamp immediately instead of
+        // recreating the pool and waiting on a deadline that never elapses.
+        if (executorShutdown) {
+            return null;
+        }
+
+        final AtomicReference<StampHit> found = new AtomicReference<>();
         final AtomicBoolean stop = new AtomicBoolean(false);
 
         int workers = Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), 8));
-        for (int w = 0; w < workers; w++) {
-            stampExecutor().submit(() -> {
-                MessageDigest digest = newSha256();
-                byte[] stamp = new byte[size];
-                byte[] product = new byte[32];
-                ThreadLocalRandom rnd = ThreadLocalRandom.current();
-                while (!stop.get() && !Thread.currentThread().isInterrupted()) {
-                    rnd.nextBytes(stamp);
-                    digest.reset();
-                    digest.update(workblock);
-                    digest.update(stamp);
-                    try {
-                        digest.digest(product, 0, 32);
-                    } catch (java.security.DigestException e) {
-                        throw new IllegalStateException("Failed to compute stamp hash", e);
-                    }
-                    if (lessThanOrEqual(product, targetBytes)) {
-                        if (found.compareAndSet(null, stamp.clone())) {
-                            stop.set(true);
-                        }
+        ExecutorService pool = stampExecutor();
+        if (pool == null) {
+            return null;
+        }
+        Runnable miner = () -> {
+            MessageDigest digest = newSha256();
+            byte[] stamp = new byte[size];
+            byte[] product = new byte[32];
+            ThreadLocalRandom rnd = ThreadLocalRandom.current();
+            while (!stop.get() && !Thread.currentThread().isInterrupted()) {
+                rnd.nextBytes(stamp);
+                digest.reset();
+                digest.update(workblock);
+                digest.update(stamp);
+                try {
+                    digest.digest(product, 0, 32);
+                } catch (java.security.DigestException e) {
+                    throw new IllegalStateException("Failed to compute stamp hash", e);
+                }
+                if (lessThanOrEqual(product, targetBytes)) {
+                    if (found.compareAndSet(null, new StampHit(stamp.clone(), System.currentTimeMillis()))) {
+                        stop.set(true);
                     }
                 }
-            });
+            }
+        };
+        for (int w = 0; w < workers; w++) {
+            if (!submitMiner(pool, miner, deadlineMillis)) {
+                stop.set(true);
+                return null;
+            }
         }
 
         try {
-            while (found.get() == null && !Thread.currentThread().isInterrupted() && System.currentTimeMillis() < deadlineMillis) {
+            while (found.get() == null && !Thread.currentThread().isInterrupted() && System.currentTimeMillis() < deadlineMillis && !executorShutdown) {
                 Thread.sleep(100);
             }
         } catch (InterruptedException e) {
@@ -399,8 +441,53 @@ public final class Stamp {
             stop.set(true);
         }
 
-        // Interrupted, deadline hit, or exhausted before finding a stamp.
-        return found.get();
+        // A stamp mined at or after the deadline is not returned: the deadline
+        // is absolute and callers treat a null stamp as "none".
+        StampHit hit = found.get();
+        return hit != null && hit.foundAtMillis < deadlineMillis ? hit.stamp : null;
+    }
+
+    /** A mined stamp together with the wall-clock time it was found. */
+    private static final class StampHit {
+        final byte[] stamp;
+        final long foundAtMillis;
+
+        StampHit(byte[] stamp, long foundAtMillis) {
+            this.stamp = stamp;
+            this.foundAtMillis = foundAtMillis;
+        }
+    }
+
+    /**
+     * Submits one mining task to the bounded shared pool without ever mining
+     * on the caller's thread. When the queue is full, waits for a slot up to
+     * the deadline; with {@link Long#MAX_VALUE} it waits until a slot opens or
+     * the pool shuts down. This keeps an inbound I/O caller bounded by its
+     * deadline even under heavy concurrent stamp generation.
+     *
+     * @return {@code false} if no slot opened before the deadline or shutdown.
+     */
+    private static boolean submitMiner(ExecutorService pool, Runnable miner, long deadlineMillis) {
+        while (true) {
+            try {
+                pool.submit(miner);
+                return true;
+            } catch (RejectedExecutionException e) {
+                if (executorShutdown || pool.isShutdown()) {
+                    return false;
+                }
+                long remaining = deadlineMillis - System.currentTimeMillis();
+                if (remaining <= 0 || Thread.currentThread().isInterrupted()) {
+                    return false;
+                }
+                try {
+                    Thread.sleep(Math.min(10L, remaining));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
     }
 
     /** Fixed-size big-endian representation, or {@code null} when it exceeds 256 bits. */

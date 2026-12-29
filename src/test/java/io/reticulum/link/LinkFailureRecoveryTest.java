@@ -112,6 +112,12 @@ class LinkFailureRecoveryTest {
         Destination dest = new Destination(null, Direction.OUT, SINGLE, "test", "dest");
         Link link = new Link(dest);
 
+        // The payload timer (lastData) must be initialised on construction, so
+        // noDataFor() never NPEs — regression: the rebase dropped the commit
+        // that initialised it (RNS review).
+        assertDoesNotThrow(link::noDataFor, "noDataFor() must not throw on a freshly built link");
+        assertTrue(link.noDataFor() >= 0, "noDataFor() must report a non-negative elapsed millis");
+
         // Use public setter (Link has Lombok @Setter) instead of reflection
         link.setStatus(LinkStatus.PENDING);
 

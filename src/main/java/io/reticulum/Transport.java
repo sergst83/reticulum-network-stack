@@ -3473,18 +3473,19 @@ public final class Transport implements ExitHandler {
         // actually fails (RNS/Transport.py:3915 behaviour).
         if (STAMP_PRS) {
             var stampMaterial = concatArrays(destinationHash, requestTag);
-            long stampDeadline = STAMPS_ENFORCED ? Long.MAX_VALUE : 250L;
+            long stampDeadline = STAMPS_ENFORCED ? Long.MAX_VALUE : System.currentTimeMillis() + 250L;
             var stampResult = Stamp.generateStamp(stampMaterial, PR_VALUE, 0, STAMPLENGTH, stampDeadline);
-            if (isNull(stampResult.stamp)) {
+            if (nonNull(stampResult.stamp)) {
+                pathRequestData = concatArrays(
+                        pathRequestData,
+                        new byte[]{(byte) EXTPAYLOADMARKER, 0x00},
+                        stampResult.stamp
+                );
+            } else if (STAMPS_ENFORCED) {
                 log.warn("Could not generate path request stamp for {}, path request emission cancelled",
                         encodeHexString(destinationHash));
                 return;
             }
-            pathRequestData = concatArrays(
-                    pathRequestData,
-                    new byte[]{(byte) EXTPAYLOADMARKER, 0x00},
-                    stampResult.stamp
-            );
         }
 
         var pathRequestDst = new Destination(null, OUT, PLAIN, APP_NAME, "path", "request");
