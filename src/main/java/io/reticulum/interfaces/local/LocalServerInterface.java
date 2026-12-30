@@ -6,6 +6,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -24,7 +25,7 @@ public class LocalServerInterface extends AbstractConnectionInterface {
         this.OUT = false;
         this.interfaceName = "Reticulum";
         this.interfaceMode = MODE_FULL;
-        this.server = new ServerSocket(port);
+        this.server = new ServerSocket(port, 50, InetAddress.getLoopbackAddress());
         this.server.setReuseAddress(true);
         this.bitrate = 1_000_000_000;
         this.hwMtu = 262_144;
@@ -34,8 +35,8 @@ public class LocalServerInterface extends AbstractConnectionInterface {
     @Override
     public void run() {
         while (!server.isClosed()) {
-            try (var socket = server.accept()) {
-                incomingConnection(socket);
+            try {
+                incomingConnection(server.accept());
             } catch (IOException e) {
                 log.error("Error while accept socket", e);
             }

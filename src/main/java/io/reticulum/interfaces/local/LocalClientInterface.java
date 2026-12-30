@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
@@ -68,7 +69,7 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
         this.interfaceName = name;
         this.socket = socket;
         this.targetAddress = socket.getRemoteSocketAddress();
-        this.isConnectedToSharedInstance = true;
+        this.isConnectedToSharedInstance = false;
         this.online.set(true);
         this.neverConnected = false;
     }
@@ -76,8 +77,7 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
     public LocalClientInterface(String name, int port) throws IOException {
         this();
         this.interfaceName = name;
-        this.socket = new Socket();
-        this.targetAddress = new InetSocketAddress(port);
+        this.targetAddress = new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
         connect();
     }
 
@@ -179,15 +179,20 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
             exit();
         }
 
+        try {
+            socket.close();
+        } catch (IOException e) {
+            log.debug("Could not close the socket of {}", this, e);
+        }
         interrupt();
     }
 
-    private synchronized void reconnect() throws IOException, InterruptedException {
+    private void reconnect() throws IOException, InterruptedException {
         if (isConnectedToSharedInstance) {
             if (isFalse(reconnecting)) {
                 reconnecting = true;
                 var attempts = 0;
-                while (isFalse(online.get())) {
+                while (isFalse(online.get()) && isFalse(detached)) {
                     Thread.sleep(RECONNECT_WAIT);
                     attempts++;
                     try {
@@ -202,7 +207,9 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
                 }
 
                 reconnecting = false;
-                Transport.getInstance().sharedConnectionDisappeared();
+                if (isFalse(detached)) {
+                    Transport.getInstance().sharedConnectionReappeared();
+                }
             }
         } else {
             log.error("Attempt to reconnect on a non-initiator shared local interface. This should not happen.");
@@ -211,7 +218,17 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
     }
 
     private synchronized boolean connect() throws IOException {
-        socket.connect(targetAddress);
+        if (detached) {
+            return false;
+        }
+        var newSocket = new Socket();
+        try {
+            newSocket.connect(targetAddress);
+        } catch (IOException e) {
+            newSocket.close();
+            throw e;
+        }
+        socket = newSocket;
         isConnectedToSharedInstance = true;
         neverConnected = false;
         online.set(true);
@@ -261,7 +278,7 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
 
     @Override
     public void run() {
-        while (!this.socket.isClosed()) {
+        while (isFalse(detached) && !this.socket.isClosed()) {
             readLoop();
         }
     }
@@ -276,9 +293,9 @@ public class LocalClientInterface extends AbstractConnectionInterface implements
         if (nonNull(socket)) {
             try {
                 log.debug("Detaching {}", this);
-                socket.close();
-                socket = null;
                 detached = true;
+                online.set(false);
+                socket.close();
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
