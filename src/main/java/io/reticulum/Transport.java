@@ -527,6 +527,17 @@ public final class Transport implements ExitHandler {
         return INSTANCE;
     }
 
+    /**
+     * Whether the process-wide transport singleton has been initialised.
+     * <p>
+     * Lets interface teardown paths degrade instead of throwing when the
+     * transport is not up (for example in unit tests that build interfaces in
+     * isolation).
+     */
+    public static boolean isInitialized() {
+        return INSTANCE != null;
+    }
+
     @Override
     public void exitHandler() {
         // As RNS/Transport.py: a node with its own transport saves its tables on exit.
