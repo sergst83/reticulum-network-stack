@@ -78,6 +78,24 @@ only in the user-global config):
   shutdownEventLoopGroups synchronized; `REVERSE_TIMEOUT` comment corrected to
   1.6.x (value unchanged); Channel shutdown/runCallbacks already without the
   monitor inversion.
+- Shared-instance listener fix (commit `32ed394`, supersedes the deferred
+  "links through a shared instance stay PENDING" from external PR #32):
+  `LocalServerInterface` binds the shared-instance listener to loopback only
+  and keeps accepted sockets open (`getListenAddress()` exposes the bind
+  address, `isLocalSharedInstance()` returns true); a server-accepted
+  `LocalClientInterface` slot reports `isConnectedToSharedInstance() == false`
+  and `isConnectedToSharedInstance()` is overridden so the shared-instance
+  state actually reaches `Transport` (constructor-initiator slots stay true).
+  `connect()` uses a fresh socket each time and closes the previous one;
+  `reconnect()` no longer holds the monitor across its wait (atomic
+  `reconnecting` guard), stops once detached, and reports reappeared after a
+  successful reconnect; `teardown()` closes the socket so the reader loop
+  ends; `Transport.isInitialized()` plus teardown guards keep interface
+  teardown from throwing when the transport singleton is absent (unit tests).
+- Livetest `step_shared_instance/run.sh` + `src/test/java/examples/StepSharedInstanceRegression.java`
+  is the regression: a server-accepted `LocalClientInterface` over a closed
+  socket driven through `processOutgoing` must not request process
+  termination (fails if the accepted-slot flag regresses to `true`).
 - Livetest step17 `run.sh` pins `stamps:` enforce on in the Java node configs
   so the enforcement test still exercises enforcement at the new default.
 
@@ -156,6 +174,12 @@ encryption types), 14 (L-04/05/08 link lifecycle), 15 (C-03/04/07 channels),
 16 (B-08/09 resource hash+cancel), 17 (E-05/07 stamp enforcement + multiple
 instances, pinned to enforce-on config). No step 2/9/10 (coverage lives in 4
 and `transport/`). All steps use `LocalInterface` and `127.0.0.1`.
+`step_shared_instance` is the pure-Java shared-instance accepted-client
+regression (no Python peer); run it with the same JDK21/maven PATH and
+`RNS_SRC` is not needed.
+
+Full `mvn test` after the shared-instance fix: 371 run / 0 failures / 0 errors
+/ 4 skipped.
 
 ## Javadoc gate (how this branch was verified)
 
