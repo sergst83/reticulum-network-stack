@@ -36,9 +36,11 @@ import java.nio.file.StandardCopyOption;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 import static java.util.Objects.isNull;
 import static java.util.Objects.nonNull;
@@ -55,6 +57,7 @@ public final class Storage {
 
     private static final String DB_NAME = "jreticulum.db";
     private static final String CORRUPT_SUFFIX = ".corrupt";
+    private static final long CLOSE_TIMEOUT_MS = 2_000;
     /** Start of the message of Nitrite's NitriteIOException when its MVStore recovery fails. */
     private static final String NITRITE_REPAIR_FAILED = "Failed to repair database";
 
@@ -68,6 +71,10 @@ public final class Storage {
 
 
     private final Nitrite db;
+
+    /** Held shared by every transaction and exclusively by {@link #close()}. */
+    private final ReadWriteLock closeLock = new ReentrantReadWriteLock();
+    private boolean closed; // guarded by closeLock
 
     /**
      * Latched once the packet cache is observed to be unavailable (e.g. the
@@ -84,6 +91,44 @@ public final class Storage {
         }
 
         return STORAGE;
+    }
+
+    /** A store of its own, outside the process-wide instance. For tests. */
+    static Storage open(@NonNull final Path storagePath) {
+        return new Storage(openOrRecover(storagePath.resolve(DB_NAME)));
+    }
+
+    /**
+     * Closes the store: pending changes are written and the file is released. Without this the
+     * process ended with the store open, possibly in the middle of a background write.
+     * <p>
+     * Waits for running transactions, but not for ever: a stuck one must not keep the process
+     * from ending. Interfaces may still deliver packets afterwards; writes are then dropped and
+     * the packet cache reads as empty. Safe to call more than once.
+     */
+    public void close() {
+        try {
+            if (isFalse(closeLock.writeLock().tryLock(CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS))) {
+                log.warn("Store is still being written to after {} ms, leaving it open", CLOSE_TIMEOUT_MS);
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while waiting to close the store, leaving it open");
+            return;
+        }
+        try {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            db.close();
+            log.debug("Store closed");
+        } catch (RuntimeException e) {
+            log.error("Error while closing the store", e);
+        } finally {
+            closeLock.writeLock().unlock();
+        }
     }
 
     public static Storage init(@NonNull final Path storagePath) {
@@ -267,9 +312,8 @@ public final class Storage {
     }
 
     public void saveIdentity(@NonNull final Identity identity) {
-        var transportIdentityRepo = db.getRepository(TransportIdentity.class);
         doInTransactionWithoutResult(__ ->
-                transportIdentityRepo.update(
+                db.getRepository(TransportIdentity.class).update(
                         TransportIdentity.builder()
                                 .identityHash(identity.getHexHash())
                                 .privateKey(identity.getPrivateKey())
@@ -281,8 +325,10 @@ public final class Storage {
 
     public void saveKnownDestinations(final Collection<DestinationData> knownDestinations) {
         if (CollectionUtils.isNotEmpty(knownDestinations)) {
-            var repo = db.getRepository(new DestinationDataDecorator());
-            doInTransactionWithoutResult(__ -> knownDestinations.forEach(destinationData -> repo.update(destinationData, true)));
+            doInTransactionWithoutResult(__ -> {
+                var repo = db.getRepository(new DestinationDataDecorator());
+                knownDestinations.forEach(destinationData -> repo.update(destinationData, true));
+            });
         }
     }
 
@@ -325,8 +371,10 @@ public final class Storage {
 
     public void saveDestinationTables(Collection<DestinationTable> destinationTables) {
         if (CollectionUtils.isNotEmpty(destinationTables)) {
-            var repo = db.getRepository(DestinationTable.class);
-            doInTransactionWithoutResult(__ -> destinationTables.forEach(destinationTable -> repo.update(destinationTable, true)));
+            doInTransactionWithoutResult(__ -> {
+                var repo = db.getRepository(DestinationTable.class);
+                destinationTables.forEach(destinationTable -> repo.update(destinationTable, true));
+            });
         }
     }
 
@@ -349,7 +397,11 @@ public final class Storage {
     }
 
     public PacketCache getPacketCache(@NonNull final String packetHash) {
+        closeLock.readLock().lock();
         try {
+            if (closed) {
+                return null;
+            }
             return db.getRepository(PacketCache.class)
                     .getById(packetHash);
         } catch (NitriteException e) {
@@ -358,6 +410,8 @@ public final class Storage {
             // path request continues without cached reply).
             logPacketCacheUnavailable(e);
             return null;
+        } finally {
+            closeLock.readLock().unlock();
         }
     }
 
@@ -379,8 +433,10 @@ public final class Storage {
 
     public void saveTunnelTable(Collection<TunnelEntity> tunnels) {
         if (CollectionUtils.isNotEmpty(tunnels)) {
-            var repo = db.getRepository(TunnelEntity.class);
-            doInTransactionWithoutResult(__ -> tunnels.forEach(tunnelEntity -> repo.update(tunnelEntity, true)));
+            doInTransactionWithoutResult(__ -> {
+                var repo = db.getRepository(TunnelEntity.class);
+                tunnels.forEach(tunnelEntity -> repo.update(tunnelEntity, true));
+            });
         }
     }
 
@@ -388,21 +444,22 @@ public final class Storage {
         return db.getRepository(TunnelEntity.class).find().toList();
     }
 
-    private <Result> Result doInTransaction(Supplier<Result> supplier) {
-        try (var session = db.createSession()) {
-            try(var transaction = session.beginTransaction()) {
-                var result = supplier.get();
-                transaction.commit();
-
-                return result;
-            }
-        }
-    }
-
+    /** Every write goes through here. Dropped once the store is closed. */
     private void doInTransactionWithoutResult(Consumer<Void> consumer) {
-        doInTransaction((Supplier<Void>) () -> {
-            consumer.accept(null);
-            return null;
-        });
+        closeLock.readLock().lock();
+        try {
+            if (closed) {
+                log.debug("Store is closed, dropping a write");
+                return;
+            }
+            try (var session = db.createSession()) {
+                try (var transaction = session.beginTransaction()) {
+                    consumer.accept(null);
+                    transaction.commit();
+                }
+            }
+        } finally {
+            closeLock.readLock().unlock();
+        }
     }
 }
