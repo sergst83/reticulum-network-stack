@@ -54,6 +54,11 @@ public class TransportConstant {
     public static final long PATH_REQUEST_GRACE = 400;     // Grace time before a path announcement is made, allows directly reachable peers to respond first
     public static final long PATH_REQUEST_RG = 1500;     // Extra grace time [ms] for roaming-mode interfaces to allow more suitable peers to respond first
     public static final int PATH_REQUEST_MI = 20;       // Minimum interval in seconds for automated path requests
+    /**
+     * Seconds after a path request during which an announce for the requested destination
+     * counts as its answer and is exempt from ingress limiting.
+     */
+    public static final int PATH_REQUEST_GATE_TIMEOUT = 45;
     /** Poll interval [ms] while awaiting a path in Transport.awaitPath. */
     public static final long AWAIT_PATH_POLL_INTERVAL = 50;
 

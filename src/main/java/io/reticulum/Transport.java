@@ -113,6 +113,7 @@ import static io.reticulum.constant.TransportConstant.PATHFINDER_G;
 import static io.reticulum.constant.TransportConstant.PATHFINDER_M;
 import static io.reticulum.constant.TransportConstant.PATHFINDER_R;
 import static io.reticulum.constant.TransportConstant.PATHFINDER_RW;
+import static io.reticulum.constant.TransportConstant.PATH_REQUEST_GATE_TIMEOUT;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_GRACE;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_MI;
 import static io.reticulum.constant.TransportConstant.PATH_REQUEST_RG;
@@ -1188,7 +1189,12 @@ public final class Transport implements ExitHandler {
                     // potential ingress limiting. Already known
                     // destinations will have re-announces controlled
                     // by normal announce rate limiting.
-                    if (iface.shouldIngressLimit()) {
+                    if (isPathRequestPending(packet.getDestinationHash())) {
+                        // The answer to a path request, ours or one we are resolving for
+                        // another node, is never held (RNS/Transport.py, inbound()).
+                        log.debug("Skipping ingress limit check for {} due to waiting path requests",
+                                encodeHexString(packet.getDestinationHash()));
+                    } else if (iface.shouldIngressLimit()) {
                         iface.holdAnnounce(packet);
                         return;
                     }
@@ -3529,6 +3535,21 @@ public final class Transport implements ExitHandler {
             interfaces.forEach(ConnectionInterface::sentPathRequest);
         }
         pathRequests.put(encodeHexString(destinationHash), Instant.now());
+    }
+
+    /**
+     * Whether an answer to a path request for this destination is still expected.
+     * Entries of {@code pathRequests} are not removed, so their age is checked here.
+     */
+    private boolean isPathRequestPending(byte[] destinationHash) {
+        var destinationHashHex = encodeHexString(destinationHash);
+        if (discoveryPathRequests.containsKey(destinationHashHex)) {
+            return true;
+        }
+
+        var requestedAt = pathRequests.get(destinationHashHex);
+        return nonNull(requestedAt)
+                && Instant.now().isBefore(requestedAt.plusSeconds(PATH_REQUEST_GATE_TIMEOUT));
     }
 
     private void tunnelSynthesizeHandler(byte[] data, Packet packet) {
