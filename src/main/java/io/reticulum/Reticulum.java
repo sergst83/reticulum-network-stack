@@ -336,6 +336,10 @@ public class Reticulum implements ExitHandler {
             announcer.stop();
         }
 
+        // Before Scheduler.shutdown(), which interrupts running tasks: an interrupt during
+        // file access closes the store's file underneath it.
+        transport.closeStorage();
+
         // Stop the shared scheduler last, after data has been persisted. This halts
         // Transport.jobs() and the periodic announce/persist work so the mesh stops
         // recovering once shutdown has begun (previously these kept running and the

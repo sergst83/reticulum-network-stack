@@ -548,6 +548,11 @@ public final class Transport implements ExitHandler {
         }
     }
 
+    /** Last step of the exit path that touches the store: nothing is persisted after this. */
+    void closeStorage() {
+        storage.close();
+    }
+
     public void detachInterfaces() {
         var detachableInterfaces = new LinkedList<ConnectionInterface>();
 
