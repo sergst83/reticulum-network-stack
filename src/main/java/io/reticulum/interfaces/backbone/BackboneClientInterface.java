@@ -15,6 +15,8 @@ import io.reticulum.interfaces.AbstractConnectionInterface;
 import io.reticulum.interfaces.ConnectionInterface;
 import io.reticulum.interfaces.HDLC;
 import io.reticulum.interfaces.InterfaceMode;
+import io.reticulum.interfaces.SocketTimeouts;
+import io.reticulum.interfaces.StreamConnection;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -70,7 +72,7 @@ import static org.apache.commons.lang3.BooleanUtils.isFalse;
 @Slf4j
 @Getter
 @Setter
-public class BackboneClientInterface extends AbstractConnectionInterface implements HDLC {
+public class BackboneClientInterface extends AbstractConnectionInterface implements HDLC, StreamConnection {
 
     private static final int  BITRATE_GUESS          = 100_000_000; // 100 Mbit/s
     private static final long INITIAL_CONNECT_TIMEOUT = 5_000;       // ms
@@ -293,6 +295,7 @@ public class BackboneClientInterface extends AbstractConnectionInterface impleme
                     .option(ChannelOption.WRITE_BUFFER_WATER_MARK, WRITE_WATER_MARK)
                     .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) connectTimeout)
                     .handler(new BackboneChannelInitializer(this));
+            SocketTimeouts.options(BackboneTransport.EPOLL_USABLE, i2pTunneled).forEach(bootstrap::option);
 
             this.channelFuture = bootstrap.connect(targetHost, targetPort)
                     .addListener((ChannelFutureListener) future ->
@@ -457,6 +460,11 @@ public class BackboneClientInterface extends AbstractConnectionInterface impleme
         } else {
             log.debug("forceReconnect() on {} but no active channel — no action", this);
         }
+    }
+
+    @Override
+    public Channel currentChannel() {
+        return getInternalChannel().orElse(null);
     }
 
     @Override

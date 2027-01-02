@@ -7,6 +7,7 @@ import io.reticulum.interfaces.AbstractConnectionInterface;
 import io.reticulum.stamp.StampConfig;
 import io.reticulum.interfaces.ConnectionInterface;
 import io.reticulum.interfaces.InterfaceMode;
+import io.reticulum.interfaces.ResumeWatch;
 import io.reticulum.interfaces.discovery.InterfaceAnnouncer;
 import io.reticulum.interfaces.discovery.InterfaceDiscovery;
 import io.reticulum.interfaces.local.LocalClientInterface;
@@ -88,6 +89,8 @@ public class Reticulum implements ExitHandler {
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     /** Number of in-flight periodic jobs. */
     private final AtomicInteger inFlightJobs = new AtomicInteger(0);
+    /** Replaces TCP connections that died while the machine was suspended. */
+    private ResumeWatch resumeWatch;
     /** Monitor used to wait for in-flight periodic jobs during shutdown. */
     private final Object periodicJobsMonitor = new Object();
 
@@ -283,6 +286,9 @@ public class Reticulum implements ExitHandler {
 
         startInterfaceDiscovery();
 
+        resumeWatch = new ResumeWatch(transport::getInterfaces);
+        resumeWatch.start();
+
         if (installShutdownHook) {
             shutdownHook = new Thread(() -> {
                 transport.detachInterfaces();
@@ -310,6 +316,10 @@ public class Reticulum implements ExitHandler {
         if (!exitHandlerRan.compareAndSet(false, true)) {
             return;
         }
+        if (nonNull(resumeWatch)) {
+            resumeWatch.stop();
+        }
+
         // Signal that shutdown is in progress — periodic jobs will skip new executions.
         synchronized (periodicJobsMonitor) {
             shuttingDown.set(true);

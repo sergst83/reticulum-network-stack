@@ -9,6 +9,7 @@ import io.netty.channel.EventLoopGroup;
 import io.reticulum.interfaces.AbstractConnectionInterface;
 import io.reticulum.interfaces.HDLC;
 import io.reticulum.interfaces.InterfaceMode;
+import io.reticulum.interfaces.SocketTimeouts;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -198,6 +199,7 @@ public class BackboneServerInterface extends AbstractConnectionInterface impleme
                 .childOption(ChannelOption.TCP_NODELAY, true)
                 .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, BackboneClientInterface.WRITE_WATER_MARK)
                 .childHandler(new BackboneChannelInitializer(this));
+        SocketTimeouts.options(BackboneTransport.EPOLL_USABLE, false).forEach(bootstrap::childOption);
 
         var bindAddress = (listenIp != null && !listenIp.isEmpty())
                 ? new InetSocketAddress(listenIp, listenPort)

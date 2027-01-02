@@ -15,6 +15,8 @@ import io.reticulum.interfaces.AbstractConnectionInterface;
 import io.reticulum.interfaces.HDLC;
 import io.reticulum.interfaces.InterfaceMode;
 import io.reticulum.interfaces.KISS;
+import io.reticulum.interfaces.SocketTimeouts;
+import io.reticulum.interfaces.StreamConnection;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -38,7 +40,7 @@ import static org.apache.commons.lang3.BooleanUtils.isFalse;
 @Slf4j
 @Getter
 @Setter
-public class TCPClientInterface extends AbstractConnectionInterface implements HDLC, KISS {
+public class TCPClientInterface extends AbstractConnectionInterface implements HDLC, KISS, StreamConnection {
 
     private Timer timer;
 
@@ -56,8 +58,9 @@ public class TCPClientInterface extends AbstractConnectionInterface implements H
     private volatile long reconnectBackoffSeconds = RECONNECT_WAIT;
     private volatile long lastConnectErrorLogMillis = 0;
 
-    private ChannelFuture channelFuture;
-    private Channel channel;
+    // volatile: also read by the ResumeWatch thread
+    private volatile ChannelFuture channelFuture;
+    private volatile Channel channel;
 
     private Integer maxReconnectTries = 20;
 
@@ -277,6 +280,7 @@ public class TCPClientInterface extends AbstractConnectionInterface implements H
                     .group(workerGroup).channel(NioSocketChannel.class)
                     .option(ChannelOption.SO_KEEPALIVE, true)
                     .handler(new TCPChannelInitializer(self, kissFraming));
+            SocketTimeouts.options(false, i2pTunneled).forEach(bootstrap::option);
 
             // Start the client.
             this.channelFuture = bootstrap.connect(targetHost, targetPort)
@@ -373,6 +377,14 @@ public class TCPClientInterface extends AbstractConnectionInterface implements H
                 Transport.getInstance().getInterfaces().remove(this);
             }
         }
+    }
+
+    /** Unlike {@link #getChannel()}, never waits for a connection attempt. */
+    @Override
+    public Channel currentChannel() {
+        var future = channelFuture;
+        var current = future == null ? channel : future.isSuccess() ? future.channel() : null;
+        return current != null && current.isActive() ? current : null;
     }
 
     private Optional<Channel> getChannel() {

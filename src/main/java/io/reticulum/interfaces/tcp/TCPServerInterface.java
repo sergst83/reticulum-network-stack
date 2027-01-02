@@ -15,6 +15,7 @@ import io.reticulum.Transport;
 import io.reticulum.interfaces.AbstractConnectionInterface;
 import io.reticulum.interfaces.HDLC;
 import io.reticulum.interfaces.InterfaceMode;
+import io.reticulum.interfaces.SocketTimeouts;
 import io.reticulum.interfaces.KISS;
 import lombok.Getter;
 import lombok.Setter;
@@ -94,6 +95,7 @@ public class TCPServerInterface extends AbstractConnectionInterface implements H
                     // Set up to keep the activity connection status
                     .childOption(ChannelOption.SO_KEEPALIVE, true)
                     .childHandler(new TCPChannelInitializer(self, false));
+            SocketTimeouts.options(false, i2pTunneled).forEach(bootstrap::childOption);
 
             // Start server .
             this.channelFuture = bootstrap.bind(listenPort)
